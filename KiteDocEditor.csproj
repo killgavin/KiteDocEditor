@@ -1,0 +1,30 @@
+<!--
+  KiteDocEditor.csproj：專案設定檔。
+  VB.NET 對照：相當於 .vbproj，定義目標框架、套件參考等。
+  C# 與 VB.NET 專案檔格式相同（都是 MSBuild XML），這點你已經很熟了。
+-->
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <!-- 目標框架 .NET 10（LTS）。VB.NET 對照：<TargetFramework> 寫法完全相同。 -->
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- Nullable：啟用「可為 null 的參考型別」檢查，編譯器會提醒可能 NullReference 的地方。
+         VB.NET 沒有對應功能；C# 中 string? 表示「可以是 null 的 string」。 -->
+    <Nullable>enable</Nullable>
+    <!-- ImplicitUsings：自動 using 常用命名空間（System、System.Linq 等），
+         相當於 VB.NET 專案的「匯入的命名空間」設定。 -->
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>KiteDocEditor</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Markdig：Markdown 轉 HTML。作者 Alexandre Mutel（法國），BSD-2 授權，
+         已查證非紅供應鏈（2026-12-22）。 -->
+    <PackageReference Include="Markdig" Version="1.8.0" />
+    <!-- Big5 等傳統編碼：.NET 10 已內含 System.Text.Encoding.CodePages，
+         不需另外參考套件（建置時 NU1510 警告即在提示這點）；
+         程式仍需註冊編碼提供者，見 TextFileService.cs。
+         VB.NET 對照：.NET Framework 時代 Encoding.GetEncoding("big5") 直接可用。 -->
+  </ItemGroup>
+
+</Project>
