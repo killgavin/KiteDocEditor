@@ -1,17 +1,25 @@
 // ============================================================
-// TextFileService.cs：檔案讀寫服務
+// TextFileService.cs：檔案讀寫服務（階段二安全版）
 // ------------------------------------------------------------
-// 負責：列出 sample/ 內的文字檔、讀檔（偵測編碼與換行）、
-//       寫回（保留原編碼與換行、寫入前備份、外部修改偵測）。
+// 負責：讀檔（偵測編碼/換行/二進位）、寫回（保留原格式、備份、
+//       外部修改偵測、原子替換）。
+// 落實複審 P1-05/06/07：
+//   - Big5 用例外回退：新內容有 Big5 表示不了的字元就拒絕寫入，
+//     不靜默換成「?」寫壞檔案。
+//   - 編碼不確定（UTF-8/Big5 雙重有效）禁止寫入，人工確認後才可。
+//   - 混合換行拒絕寫入；二進位檔拒絕開啟。
+//   - 每檔鎖＋同目錄暫存檔＋替換前重驗雜湊＋File.Replace 原子替換。
+//   - 備份以完整路徑雜湊分目錄，同名不同目錄互不干擾；
+//     每檔保留 20 份，寫入成功後才清理舊備份。
 // VB.NET 對照：相當於一支 FileHelper.vb，裡面放 Shared 方法。
 // C# 差異重點：
 //   1. static class = VB 的 Module（不能建立實例、成員全是 Shared）。
-//   2. using var x = ...; 是「using 陳述式」，離開範圍自動 Dispose，
-//      相當於 VB 的 Using x As New ... ... End Using，只是少了 End Using。
+//   2. using var x = ...; 離開範圍自動 Dispose，相當於 VB 的 Using...End Using。
 //   3. switch 運算式（x switch { ... }）：VB 的 Select Case 只能當陳述式，
 //      C# 可以把 switch 當運算式直接賦值。
 // ============================================================
 
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -19,203 +27,272 @@ namespace KiteDocEditor;
 
 public static class TextFileService
 {
-    // 階段一：只允許讀寫專案 sample/ 資料夾內的文字檔。
-    // 階段二改為設定檔列出的 D:\、E:\ 根目錄（屆時再改這裡的路徑解析邏輯）。
-    // AppRoot 判斷：發佈後 sample/ 在 exe 旁邊；開發時（dotnet run）執行檔在
-    // bin/Debug/net10.0/ 底下，要往上找到含 sample/ 的專案根目錄。
-    private static readonly string AppRoot = FindAppRoot();
+    // 每檔一把鎖：同一檔案同時只允許一個寫回流程（P1-06）。
+    // SemaphoreSlim(1,1) 是非同步版的互斥鎖；VB 也有同一個類別。
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> FileLocks = new();
 
-    private static readonly string SampleDir = Path.Combine(AppRoot, "sample");
+    private const int BackupKeepCount = 20;
 
-    private static readonly string BackupDir = Path.Combine(AppRoot, "backups");
-
-    private static string FindAppRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (Directory.Exists(Path.Combine(dir.FullName, "sample")))
-                return dir.FullName;
-            dir = dir.Parent;
-        }
-        return AppContext.BaseDirectory;
-    }
-
-    // 允許的副檔名（只列文字檔，二進位檔不顯示不開啟）。
-    private static readonly string[] AllowedExtensions = { ".md", ".txt" };
-
-    // 靜態建構函式：類別第一次被用到時自動執行一次。
-    // VB.NET 對照：Shared Sub New()。
+    // 靜態建構函式：類別第一次被用到時自動執行一次（VB：Shared Sub New）。
     static TextFileService()
     {
         // 註冊 CodePages 編碼提供者，之後 Encoding.GetEncoding("big5") 才找得到。
-        // .NET Framework 不需要這步，現代 .NET 才需要（.NET 10 已內含此提供者，
-        // 不需另外參考 NuGet 套件，但註冊這一步不能省）。
+        // .NET 10 已內含此提供者，不需另外參考 NuGet 套件，但註冊不能省。
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
     }
 
-    /// <summary>列出 sample/ 內的文字檔名（只回檔名，不含路徑）。</summary>
-    public static IReadOnlyList<string> ListFiles()
-    {
-        Directory.CreateDirectory(SampleDir);
-        // LINQ：Where/Select/OrderBy 串接，相當於 VB 的 LINQ 查詢語法
-        // （From f In ... Where ... Select ...），C# 慣用方法串接寫法。
-        return Directory.GetFiles(SampleDir)
-            .Select(Path.GetFileName)
-            .Where(name => name is not null &&
-                           AllowedExtensions.Contains(
-                               Path.GetExtension(name), StringComparer.OrdinalIgnoreCase))
-            .Select(name => name!)   // 「!」是 null 寬恕運算子：告訴編譯器這裡確定不是 null
-            .OrderBy(name => name, StringComparer.Ordinal)
-            .ToList();
-    }
-
     /// <summary>
-    /// 把檔名解析成完整路徑，並擋下路徑穿越（例如 "../" 想跳出 sample/）。
-    /// 不合法時回傳 null。
+    /// 讀檔並偵測編碼、換行、二進位、計算雜湊。
+    /// 回傳 (內容, 錯誤訊息)；二進位或無法辨識編碼時內容為 null。
     /// </summary>
-    public static string? ResolvePath(string fileName)
+    public static (TextFileContent? File, string? Error) Read(string fullPath)
     {
-        // 只接受純檔名：含有目錄分隔符號的一律拒絕。
-        if (string.IsNullOrWhiteSpace(fileName) ||
-            fileName != Path.GetFileName(fileName) ||
-            !AllowedExtensions.Contains(
-                Path.GetExtension(fileName), StringComparer.OrdinalIgnoreCase))
-        {
-            return null;
-        }
+        if (!File.Exists(fullPath)) return (null, "檔案不存在。");
 
-        var fullPath = Path.GetFullPath(Path.Combine(SampleDir, fileName));
-        var sampleFull = Path.GetFullPath(SampleDir);
-        // 再驗證一次完整路徑確實在 sample/ 之內（防符號連結等邊界情況）。
-        return fullPath.StartsWith(sampleFull + Path.DirectorySeparatorChar,
-                                   StringComparison.Ordinal)
-            ? fullPath
-            : null;
-    }
+        var bytes = File.ReadAllBytes(fullPath);
+        var decoded = Decode(bytes);
+        if (decoded is null)
+            return (null, "無法辨識編碼或疑似二進位檔，不開啟。");
 
-    /// <summary>讀檔並偵測編碼、換行格式、計算雜湊。檔案不存在回傳 null。</summary>
-    public static TextFileContent? Read(string fileName)
-    {
-        var path = ResolvePath(fileName);
-        if (path is null || !File.Exists(path)) return null;
+        var (content, encodingName, certain) = decoded.Value;
 
-        var bytes = File.ReadAllBytes(path);
-        var (content, encodingName) = Decode(bytes);
-
-        // 換行偵測：出現 CRLF 就視為 CRLF 檔案（混合換行時以 CRLF 為準，屬已知限制）。
-        var newline = content.Contains("\r\n") ? "CRLF" : "LF";
-        // 內部一律正規化為 LF，寫回時再依原格式還原。
+        // 換行偵測：CRLF 與孤立 LF 同時存在 = 混合換行（拒絕寫入，P1-06）。
+        var hasCrlf = content.Contains("\r\n");
+        var hasLoneLf = content.Replace("\r\n", "").Contains('\n');
+        var newline = hasCrlf && hasLoneLf ? "mixed" : hasCrlf ? "CRLF" : "LF";
         var normalized = content.Replace("\r\n", "\n");
 
-        return new TextFileContent
+        string? blockReason =
+            newline == "mixed" ? "檔案為混合換行（CRLF 與 LF 混雜），為避免寫壞格式，拒絕寫入；請先統一換行。" :
+            !certain ? "編碼不確定（UTF-8 與 Big5 皆可解讀），確認編碼後才能寫入。" :
+            null;
+
+        return (new TextFileContent
         {
-            Name = fileName,
+            Name = Path.GetFileName(fullPath),
             Content = normalized,
             EncodingName = encodingName,
+            EncodingCertain = certain,
             Newline = newline,
             Hash = ComputeHash(bytes),
-        };
+            Writable = blockReason is null,
+            WriteBlockReason = blockReason,
+        }, null);
     }
 
     /// <summary>
-    /// 寫回檔案。流程：比對雜湊（外部修改偵測）→ 備份 → 依原編碼與換行寫入。
-    /// 回傳 (成功?, 錯誤訊息, 備份檔名, 新雜湊)。
-    /// VB.NET 對照：C# 的 ValueTuple 回傳多個值，相當於 VB 用 ByRef 參數回傳多個結果。
+    /// 寫回檔案（非同步，因為要等每檔鎖）。
+    /// 流程：取鎖 → 重讀比對雜湊（外部修改偵測）→ 嚴格編碼（失敗拒寫）
+    ///       → 備份 → 寫暫存檔 → 替換前再驗雜湊 → File.Replace → 清理舊備份。
+    /// confirmedEncoding：使用者人工確認的編碼（編碼不確定時必填）。
+    /// 回傳 (成功?, 錯誤訊息, 備份顯示名稱, 新雜湊)。
     /// </summary>
-    public static (bool Ok, string? Error, string? BackupName, string? NewHash) Write(
-        string fileName, string newContent, string expectedHash)
+    public static async Task<(bool Ok, string? Error, string? BackupName, string? NewHash)> WriteAsync(
+        string fullPath, string newContent, string expectedHash, string? confirmedEncoding)
     {
-        var path = ResolvePath(fileName);
-        if (path is null || !File.Exists(path))
-            return (false, "檔案不存在或檔名不合法。", null, null);
-
-        var currentBytes = File.ReadAllBytes(path);
-        var currentHash = ComputeHash(currentBytes);
-        if (currentHash != expectedHash)
+        var gate = FileLocks.GetOrAdd(fullPath, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync();
+        try
         {
-            // 自開啟（或產生提案）後檔案被外部改過：拒絕寫入，不覆寫他人變更。
-            return (false, "檔案已被外部修改，請重新載入後再試。", null, null);
+            if (!File.Exists(fullPath))
+                return (false, "檔案不存在。", null, null);
+
+            var currentBytes = File.ReadAllBytes(fullPath);
+            if (ComputeHash(currentBytes) != expectedHash)
+                return (false, "檔案已被外部修改，請重新載入後再試。", null, null);
+
+            var decoded = Decode(currentBytes);
+            if (decoded is null)
+                return (false, "無法辨識編碼或疑似二進位檔，拒絕寫入。", null, null);
+            var (originalContent, detectedEncoding, certain) = decoded.Value;
+
+            // 編碼決定：確定就用偵測值；不確定必須有人工確認值，且只能是兩種候選之一。
+            string encodingName;
+            if (certain)
+            {
+                encodingName = detectedEncoding;
+            }
+            else if (confirmedEncoding is "utf-8" or "big5")
+            {
+                encodingName = confirmedEncoding;
+            }
+            else
+            {
+                return (false, "編碼不確定，請先確認編碼（UTF-8 或 Big5）再寫入。", null, null);
+            }
+
+            // 換行：混合拒寫；其餘依原格式還原。
+            var hasCrlf = originalContent.Contains("\r\n");
+            var hasLoneLf = originalContent.Replace("\r\n", "").Contains('\n');
+            if (hasCrlf && hasLoneLf)
+                return (false, "檔案為混合換行，拒絕寫入；請先統一換行。", null, null);
+            var toWrite = hasCrlf ? newContent.Replace("\n", "\r\n") : newContent;
+
+            // 嚴格編碼：Big5 表示不了的字元會拋例外，在這裡拒絕寫入（P1-05），
+            // 絕不讓它靜默變成「?」。
+            byte[] newBytes;
+            try
+            {
+                newBytes = EncodeStrict(toWrite, encodingName);
+            }
+            catch (EncoderFallbackException ex)
+            {
+                return (false,
+                    $"新內容含有 {encodingName} 無法表示的字元（位置 {ex.Index}），拒絕寫入以免寫壞檔案。",
+                    null, null);
+            }
+
+            // 備份原檔（完整路徑雜湊分目錄，同名檔互不干擾，P1-07）。
+            var backupName = CreateBackup(fullPath, currentBytes);
+
+            // 原子替換：先寫同目錄暫存檔並 flush，再 File.Replace（P1-06）。
+            // 暫存檔與目標同目錄，確保在同一磁碟、替換是原子操作。
+            var dir = Path.GetDirectoryName(fullPath)!;
+            var tempPath = Path.Combine(dir,
+                $".kite-tmp-{Guid.NewGuid():N}.tmp");
+            try
+            {
+                await File.WriteAllBytesAsync(tempPath, newBytes);
+
+                // 替換前最後再驗一次雜湊，縮小外部並發修改的競態窗口
+                // （極短窗口仍存在，Gavin 已接受，見規劃書）。
+                var latestBytes = File.ReadAllBytes(fullPath);
+                if (ComputeHash(latestBytes) != expectedHash)
+                    return (false, "檔案已被外部修改，請重新載入後再試。", null, null);
+
+                File.Replace(tempPath, fullPath, destinationBackupFileName: null);
+            }
+            finally
+            {
+                // 暫存檔若還在（替換失敗或中途拒絕），清掉不留垃圾。
+                if (File.Exists(tempPath)) File.Delete(tempPath);
+            }
+
+            // 寫入成功後才清理舊備份（失敗時備份全留著，P1-07）。
+            CleanupBackups(fullPath);
+
+            return (true, null, backupName, ComputeHash(newBytes));
         }
-
-        // 寫入前備份（複製原始位元組，完整保留原編碼與換行）。
-        var backupName = CreateBackup(fileName, currentBytes);
-
-        // 依原格式還原：換行轉回 CRLF（若原檔是 CRLF），再以原編碼編碼。
-        var (originalContent, encodingName) = Decode(currentBytes);
-        var newline = originalContent.Contains("\r\n") ? "CRLF" : "LF";
-        var toWrite = newline == "CRLF"
-            ? newContent.Replace("\n", "\r\n")
-            : newContent;
-        var newBytes = Encode(toWrite, encodingName);
-
-        File.WriteAllBytes(path, newBytes);
-        return (true, null, backupName, ComputeHash(newBytes));
+        finally
+        {
+            gate.Release();
+        }
     }
 
-    /// <summary>備份原檔到 backups/，每檔保留最近 20 份，超過刪最舊。</summary>
-    private static string CreateBackup(string fileName, byte[] originalBytes)
+    /// <summary>備份目錄：backups/&lt;完整路徑雜湊前16碼&gt;/，同名不同目錄分開。</summary>
+    private static string BackupDirFor(string fullPath)
     {
-        Directory.CreateDirectory(BackupDir);
-        // 備份檔名：原檔名 + 時間戳記，例如 範例文件.md.20261222-211530-123.bak
-        // $"{...}" 是字串插值，相當於 VB 的 $"..."（VB 14 以後也有，寫法相同）。
-        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
-        var backupName = $"{fileName}.{stamp}.bak";
-        File.WriteAllBytes(Path.Combine(BackupDir, backupName), originalBytes);
+        var pathHash = ComputeHash(Encoding.UTF8.GetBytes(
+            OperatingSystem.IsWindows() ? fullPath.ToLowerInvariant() : fullPath));
+        return Path.Combine(SettingsStore.BackupDirFull, pathHash[..16]);
+    }
 
-        // 清理舊備份：同一個原檔的備份依檔名排序（時間戳記在檔名中，字典序即時間序），
-        // 只留最後 20 份。
-        var backups = Directory.GetFiles(BackupDir, fileName + ".*.bak")
-            .OrderBy(p => p, StringComparer.Ordinal)
-            .ToList();
-        foreach (var old in backups.Take(Math.Max(0, backups.Count - 20)))
-        {
-            File.Delete(old);
-        }
+    /// <summary>備份原檔，回傳顯示用名稱（原檔名＋UTC 時間戳記）。</summary>
+    private static string CreateBackup(string fullPath, byte[] originalBytes)
+    {
+        var dir = BackupDirFor(fullPath);
+        Directory.CreateDirectory(dir);
+        // UTC 時間戳記：避免夏令時間/時區調整造成排序混亂；字典序即時間序。
+        var stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff");
+        var backupName = $"{Path.GetFileName(fullPath)}.{stamp}.bak";
+        File.WriteAllBytes(Path.Combine(dir, backupName), originalBytes);
         return backupName;
     }
 
+    /// <summary>每檔保留最近 20 份備份，超過刪最舊（寫入成功後呼叫）。</summary>
+    private static void CleanupBackups(string fullPath)
+    {
+        var dir = BackupDirFor(fullPath);
+        if (!Directory.Exists(dir)) return;
+        var backups = Directory.GetFiles(dir, Path.GetFileName(fullPath) + ".*.bak")
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToList();
+        foreach (var old in backups.Take(Math.Max(0, backups.Count - BackupKeepCount)))
+            File.Delete(old);
+    }
+
     /// <summary>
-    /// 編碼偵測：先看 BOM（UTF-8 / UTF-16），再試嚴格 UTF-8 解碼，
-    /// 失敗則視為 Big5（臺灣舊文件最常見的傳統編碼）。
+    /// 編碼偵測。回傳 (內容, 編碼名稱, 是否確定)，無法辨識/二進位回傳 null。
+    /// 順序：BOM → 嚴格 UTF-8 → 嚴格 Big5；雙重有效標記不確定。
     /// </summary>
-    private static (string Content, string EncodingName) Decode(byte[] bytes)
+    private static (string Content, string EncodingName, bool Certain)? Decode(byte[] bytes)
     {
         // UTF-8 BOM：EF BB BF
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            return (Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3), "utf-8-bom");
+            return (Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3), "utf-8-bom", true);
 
-        // UTF-16 LE BOM：FF FE；BE BOM：FE FF
+        // UTF-16 LE BOM：FF FE；BE BOM：FE FF（先判 BOM 再判 NUL，避免誤判二進位）
         if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
-            return (Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2), "utf-16le");
+            return (Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2), "utf-16le", true);
         if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
-            return (Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2), "utf-16be");
+            return (Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2), "utf-16be", true);
 
+        // 二進位偵測：無 BOM 卻含 NUL 位元組，幾乎確定不是純文字。
+        if (bytes.Contains((byte)0))
+            return null;
+
+        var strictUtf8 = new UTF8Encoding(false, throwOnInvalidBytes: true);
+        string? utf8Text = null;
+        try { utf8Text = strictUtf8.GetString(bytes); }
+        catch (DecoderFallbackException) { /* 不是 UTF-8，往下試 Big5 */ }
+
+        if (utf8Text is not null)
+        {
+            // 純 ASCII：UTF-8 與 Big5 解讀相同，視為確定（寫回結果一樣）。
+            if (bytes.All(b => b < 0x80))
+                return (utf8Text, "utf-8", true);
+
+            // 雙重有效檢查：同一串位元組也能嚴格 Big5 解碼且往返一致、
+            // 解讀結果不同 → 無法分辨，標記不確定（P1-05）。
+            var big5Text = TryDecodeStrictBig5(bytes);
+            if (big5Text is not null && big5Text != utf8Text)
+                return (utf8Text, "utf-8", false);
+            return (utf8Text, "utf-8", true);
+        }
+
+        var big5 = TryDecodeStrictBig5(bytes);
+        if (big5 is not null)
+            return (big5, "big5", true);
+
+        return null; // 兩種都解不了：二進位或未知編碼
+    }
+
+    /// <summary>嚴格 Big5 解碼：不合法序列或往返不一致回傳 null。</summary>
+    private static string? TryDecodeStrictBig5(byte[] bytes)
+    {
+        // ExceptionFallback：遇到無法解碼的位元組就拋例外（預設會換成「?」掩蓋問題）。
+        var strict = Encoding.GetEncoding("big5",
+            EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
         try
         {
-            // throwOnInvalidBytes: true 表示遇到不合法的 UTF-8 序列就拋例外，
-            // 用來分辨「真的是 UTF-8」還是「其實是 Big5」。
-            var strictUtf8 = new UTF8Encoding(
-                encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-            return (strictUtf8.GetString(bytes), "utf-8");
+            var text = strict.GetString(bytes);
+            // 往返檢查：解碼後再編碼必須與原位元組完全一致，
+            // 否則代表有位元組被寬鬆對應掉，解讀不可信。
+            return strict.GetBytes(text).SequenceEqual(bytes) ? text : null;
         }
         catch (DecoderFallbackException)
         {
-            return (Encoding.GetEncoding("big5").GetString(bytes), "big5");
+            return null;
+        }
+        catch (EncoderFallbackException)
+        {
+            return null;
         }
     }
 
-    /// <summary>依偵測到的編碼名稱把文字編回位元組（BOM 依原檔有無決定）。</summary>
-    private static byte[] Encode(string content, string encodingName)
+    /// <summary>嚴格編碼：表示不了的字元拋 EncoderFallbackException，由呼叫端拒寫。</summary>
+    private static byte[] EncodeStrict(string content, string encodingName)
     {
-        // switch 運算式：依 encodingName 回傳對應的位元組陣列。
         return encodingName switch
         {
             "utf-8-bom" => WithBom(Encoding.UTF8, content),
             "utf-16le" => WithBom(Encoding.Unicode, content),
             "utf-16be" => WithBom(Encoding.BigEndianUnicode, content),
-            "big5" => Encoding.GetEncoding("big5").GetBytes(content),
-            _ => new UTF8Encoding(false).GetBytes(content), // utf-8（無 BOM）
+            "big5" => Encoding.GetEncoding("big5",
+                          EncoderFallback.ExceptionFallback,
+                          DecoderFallback.ExceptionFallback)
+                      .GetBytes(content),
+            _ => new UTF8Encoding(false, throwOnInvalidBytes: true).GetBytes(content),
         };
     }
 
@@ -228,9 +305,6 @@ public static class TextFileService
         return [.. preamble, .. body];
     }
 
-    private static string ComputeHash(byte[] bytes)
-    {
-        // SHA256.HashData 是靜態便捷方法；Convert.ToHexString 轉十六進位字串。
-        return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-    }
+    public static string ComputeHash(byte[] bytes) =>
+        Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 }

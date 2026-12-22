@@ -1,0 +1,14 @@
+{
+  "AllowedRoots": ["D:\\", "E:\\"],
+  "BackupDir": "backups",
+  "PasswordHash": null,
+  "LlmBaseUrl": "https://llm-share.duotify.com/v1",
+  "LlmModel": "deepseek-v4.1-flash",
+  "LlmApiKey": null,
+  "CertPath": null,
+  "CertPassword": null,
+  "HttpsPort": 5443,
+  "AllowHttpOnLan": false,
+  "HttpPort": 5080,
+  "RecentFiles": []
+}

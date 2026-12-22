@@ -1,86 +1,210 @@
 // ============================================================
-// ProposalService.cs：變更提案的產生（示範）、定位驗證與套用
+// ProposalService.cs：AI 提案的嚴格驗證、定位與套用
 // ------------------------------------------------------------
-// 階段一：提案是寫死的示範資料，模擬階段二 AI 回傳的結構化提案。
-// 階段二：把 CreateDemoProposals 換成呼叫 LLM share 解析回傳 JSON，
-//         定位與套用邏輯（Locate / Apply）維持不變——這是刻意的分工，
-//         讓 AI 只能「提案」，寫入與驗證永遠由本程式把關。
+// 核心原則：AI 只能「提案」，寫入與驗證永遠由本程式把關。
+// 模型回傳視為不可信輸入（P1-03）：
+//   - JSON 結構嚴格驗證，未知欄位一律拒絕（模型不得指定路徑）。
+//   - Type/Category 白名單，未知值拒絕，不落入預設分支。
+//   - 欄位長度與提案數量上限，防超長內容耗盡資源。
+// 定位（P1-04）：原文＋上下文；出現多次回傳候選讓使用者選，不猜測。
 // VB.NET 對照：相當於 ProposalHelper.vb（Module）。
 // C# 差異重點：
-//   1. new() { ... } 物件初始化器，相當於 VB 的 New With { .Id = ... }。
-//   2. 集合初始化器 new[] { a, b } / [a, b]，相當於 VB 的 {a, b} 陣列字面值。
+//   1. JsonElement 是 System.Text.Json 的唯讀 JSON 節點，
+//      相當於 VB 用 JsonDocument 解析後逐項檢查。
+//   2. HashSet<string> 相當於 VB 的 HashSet(Of String)，查白名單用。
 // ============================================================
+
+using System.Text.Json;
 
 namespace KiteDocEditor;
 
 public static class ProposalService
 {
-    /// <summary>
-    /// 寫死的示範提案（對應 sample/範例文件.md 的內容）。
-    /// 模擬情境：使用者下指令「把狀態更新為階段一實作中，並補上下一步的複審安排」，
-    /// AI 除了指定的修改，還連帶發現舊注意事項該刪、錯字該修。
-    /// 合計 4 處（新增/修改/刪除/錯字各一），用來觸發「兩處以上先提醒」流程。
-    /// </summary>
-    public static IReadOnlyList<ChangeProposal> CreateDemoProposals()
+    // ---- 驗證上限（P1-03 資源防護）----
+    private const int MaxChanges = 50;
+    private const int MaxTitleLength = 100;
+    private const int MaxReasonLength = 500;
+    private const int MaxTargetLength = 5_000;
+    private const int MaxContextLength = 500;
+    private const int MaxNewTextLength = 20_000;
+    private const int MaxNoteLength = 500;
+
+    private static readonly HashSet<string> AllowedTypes = new() { "add", "delete", "replace" };
+    private static readonly HashSet<string> AllowedCategories = new() { "normal", "typo" };
+    private static readonly HashSet<string> AllowedChangeFields = new()
     {
-        return new[]
+        "type", "category", "isCollateral", "title", "reason",
+        "targetText", "contextBefore", "contextAfter", "newText",
+    };
+
+    /// <summary>
+    /// 驗證模型回傳的 JSON 並轉成提案清單。
+    /// 期望格式：{"changes":[ {...}, ... ], "note":"可選說明"}
+    /// 任何一處不合規就整組拒絕（不部分接受，避免模型夾帶）。
+    /// 回傳 (提案清單, 模型說明, 錯誤訊息)。
+    /// </summary>
+    public static (IReadOnlyList<ChangeProposal>? Changes, string? Note, string? Error)
+        ValidateModelJson(string json)
+    {
+        JsonDocument doc;
+        try
         {
-            new ChangeProposal
+            doc = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            return (null, null, "AI 回傳不是合法 JSON，已拒絕。");
+        }
+
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return (null, null, "AI 回傳格式不正確（根節點必須是物件）。");
+
+            // 根節點只允許 changes 與 note，未知欄位拒絕。
+            foreach (var prop in root.EnumerateObject())
             {
-                Id = "c1",
-                Type = "replace",
-                IsCollateral = false,
-                Title = "更新目前狀態",
-                Reason = "使用者指定的修改：狀態由「規劃中」改為「階段一實作中」。",
-                TargetText = "目前狀態為「規劃中」",
-                ContextBefore = "本次會議討論文件修改工具的進度，",
-                ContextAfter = "。",
-                NewText = "目前狀態為「階段一實作中」",
-            },
-            new ChangeProposal
+                if (prop.Name is not ("changes" or "note"))
+                    return (null, null, $"AI 回傳含未知欄位「{prop.Name}」，已拒絕。");
+            }
+
+            string? note = null;
+            if (root.TryGetProperty("note", out var noteEl))
             {
-                Id = "c2",
-                Type = "add",
-                IsCollateral = false,
-                Title = "補上複審安排",
-                Reason = "使用者指定的新增：在「下一步」補上階段二前的三方複審。",
-                // add 的 TargetText 是錨點：新內容插入在錨點後面。
-                TargetText = "- 完成階段一 PoC 後，再評估階段二時程。",
-                ContextBefore = "## 下一步\n\n",
-                ContextAfter = "\n",
-                NewText = "\n- 階段二開始前，進行三方複審（存取密碼、提案驗證、寫回安全）。",
-            },
-            new ChangeProposal
+                if (noteEl.ValueKind != JsonValueKind.String ||
+                    noteEl.GetString()!.Length > MaxNoteLength)
+                    return (null, null, "AI 回傳的 note 格式不正確。");
+                note = noteEl.GetString();
+            }
+
+            if (!root.TryGetProperty("changes", out var changesEl) ||
+                changesEl.ValueKind != JsonValueKind.Array)
+                return (null, null, "AI 回傳缺少 changes 陣列。");
+
+            if (changesEl.GetArrayLength() > MaxChanges)
+                return (null, null, $"AI 提案數量超過上限（{MaxChanges} 處），已拒絕。");
+
+            var changes = new List<ChangeProposal>();
+            var index = 0;
+            foreach (var el in changesEl.EnumerateArray())
             {
-                Id = "c3",
-                Type = "delete",
-                IsCollateral = true,
-                Title = "刪除過時的舊版注意事項",
-                Reason = "連帶影響：紙本表單已停用，這行注意事項與新流程矛盾，建議刪除。",
-                TargetText = "- 舊版注意事項：紙本表單請於週五前繳回。\n",
-                ContextBefore = "目前狀態為「規劃中」。\n",
-                ContextAfter = "\n## 測試結果",
-                NewText = "",
-            },
-            new ChangeProposal
+                index++;
+                var (change, error) = ValidateChange(el, index);
+                if (error is not null) return (null, null, error);
+                changes.Add(change!);
+            }
+
+            return (changes, note, null);
+        }
+    }
+
+    /// <summary>驗證單一處提案（欄位白名單、型別、長度、語意規則）。</summary>
+    private static (ChangeProposal? Change, string? Error) ValidateChange(JsonElement el, int index)
+    {
+        string Fail(string msg) => $"第 {index} 處提案不合規：{msg}";
+
+        if (el.ValueKind != JsonValueKind.Object)
+            return (null, Fail("必須是物件。"));
+
+        foreach (var prop in el.EnumerateObject())
+        {
+            if (!AllowedChangeFields.Contains(prop.Name))
+                return (null, Fail($"含未知欄位「{prop.Name}」（模型不得指定路徑或其他欄位）。"));
+        }
+
+        // 取字串欄位的小工具：不存在回傳 null，型別不對回傳錯誤標記。
+        string? GetString(string name, bool required, int maxLength, out string? error)
+        {
+            error = null;
+            if (!el.TryGetProperty(name, out var v))
             {
-                Id = "c4",
-                Type = "replace",
-                Category = "typo",
-                IsCollateral = true,
-                Title = "錯字修正：「以經」→「已經」",
-                Reason = "錯字標點最小修正，獨立標示，可一鍵全部拒絕。",
-                TargetText = "系統以經完成初步測試",
-                ContextBefore = "## 測試結果\n\n",
-                ContextAfter = "，結果正常",
-                NewText = "系統已經完成初步測試",
-            },
-        };
+                if (required) error = Fail($"缺少 {name}。");
+                return null;
+            }
+            if (v.ValueKind != JsonValueKind.String)
+            {
+                error = Fail($"{name} 必須是字串。");
+                return null;
+            }
+            var s = v.GetString()!;
+            if (s.Length > maxLength)
+            {
+                error = Fail($"{name} 超過長度上限（{maxLength} 字）。");
+                return null;
+            }
+            return s;
+        }
+
+        var type = GetString("type", true, 20, out var err);
+        if (err is not null) return (null, err);
+        if (!AllowedTypes.Contains(type!))
+            return (null, Fail($"type「{type}」不在白名單（add/delete/replace）。"));
+
+        var category = GetString("category", false, 20, out err) ?? "normal";
+        if (err is not null) return (null, err);
+        if (!AllowedCategories.Contains(category))
+            return (null, Fail($"category「{category}」不在白名單（normal/typo）。"));
+
+        var isCollateral = false;
+        if (el.TryGetProperty("isCollateral", out var colEl))
+        {
+            if (colEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return (null, Fail("isCollateral 必須是布林值。"));
+            isCollateral = colEl.GetBoolean();
+        }
+
+        var title = GetString("title", true, MaxTitleLength, out err);
+        if (err is not null) return (null, err);
+        if (string.IsNullOrWhiteSpace(title))
+            return (null, Fail("title 不可為空。"));
+
+        var reason = GetString("reason", false, MaxReasonLength, out err) ?? "";
+        if (err is not null) return (null, err);
+
+        var target = GetString("targetText", true, MaxTargetLength, out err);
+        if (err is not null) return (null, err);
+        if (string.IsNullOrEmpty(target))
+            return (null, Fail("targetText 不可為空。"));
+
+        var contextBefore = GetString("contextBefore", false, MaxContextLength, out err) ?? "";
+        if (err is not null) return (null, err);
+        var contextAfter = GetString("contextAfter", false, MaxContextLength, out err) ?? "";
+        if (err is not null) return (null, err);
+
+        var newText = GetString("newText", false, MaxNewTextLength, out err) ?? "";
+        if (err is not null) return (null, err);
+
+        // 語意規則：delete 不帶新內容；add/replace 必須有新內容
+        // （replace 成空字串等於 delete，要求模型明確用 delete）。
+        if (type == "delete" && newText.Length > 0)
+            return (null, Fail("delete 的 newText 必須為空。"));
+        if (type != "delete" && newText.Length == 0)
+            return (null, Fail($"{type} 的 newText 不可為空。"));
+
+        // 換行正規化：模型可能回傳 CRLF，統一成 LF，
+        // 避免寫回 CRLF 檔案時變成 CRCRLF（P1-06）。
+        static string Norm(string s) => s.Replace("\r\n", "\n").Replace("\r", "\n");
+
+        return (new ChangeProposal
+        {
+            Id = $"c{index}",
+            Type = type!,
+            Category = category,
+            IsCollateral = isCollateral,
+            Title = title!,
+            Reason = reason,
+            TargetText = Norm(target!),
+            ContextBefore = Norm(contextBefore),
+            ContextAfter = Norm(contextAfter),
+            NewText = Norm(newText),
+        }, null);
     }
 
     /// <summary>
     /// 定位驗證：在原文中找 TargetText，並用上下文確認是哪一處。
-    /// 找不到回 "not-found"；符合上下文的出現多次回 "multiple"（不自行猜測）。
+    /// 找不到回 "not-found"；符合上下文的出現多次回 "multiple"＋候選位置，
+    /// 讓使用者選擇，伺服器不自行猜測（P1-04）。
     /// </summary>
     public static LocatedChange Locate(string content, ChangeProposal change)
     {
@@ -93,13 +217,19 @@ public static class ProposalService
             if (ContextMatches(content, idx, change))
                 matches.Add(idx);
             searchFrom = idx + 1;
+            if (matches.Count > 20) break; // 候選太多就截斷，避免回傳爆炸
         }
 
         return matches.Count switch
         {
             1 => new LocatedChange { Change = change, Status = "ok", Index = matches[0] },
             0 => new LocatedChange { Change = change, Status = "not-found" },
-            _ => new LocatedChange { Change = change, Status = "multiple" },
+            _ => new LocatedChange
+            {
+                Change = change,
+                Status = "multiple",
+                Candidates = matches,
+            },
         };
     }
 
@@ -124,21 +254,52 @@ public static class ProposalService
     }
 
     /// <summary>
-    /// 把已接受且定位成功的變更套用到原文，回傳新內容。
-    /// 作法：依位置由後往前套用，前面的位置才不會被後面的修改推移。
+    /// 解析已接受提案的實際位置：ok 用定位位置；multiple 用使用者選的候選序號。
+    /// selections：提案 Id -> 候選序號。回傳 (位置清單, 錯誤訊息)。
+    /// </summary>
+    public static (IReadOnlyList<(LocatedChange Located, int Index)>? Resolved, string? Error)
+        ResolveSelections(
+            IReadOnlyList<LocatedChange> accepted,
+            Dictionary<string, int>? selections)
+    {
+        var resolved = new List<(LocatedChange, int)>();
+        foreach (var located in accepted)
+        {
+            switch (located.Status)
+            {
+                case "ok":
+                    resolved.Add((located, located.Index));
+                    break;
+                case "multiple":
+                    if (selections is null ||
+                        !selections.TryGetValue(located.Change.Id, out var pick) ||
+                        pick < 0 || pick >= located.Candidates.Count)
+                    {
+                        return (null,
+                            $"提案「{located.Change.Title}」有多個候選位置，請先選擇要改哪一處。");
+                    }
+                    resolved.Add((located, located.Candidates[pick]));
+                    break;
+                default:
+                    return (null,
+                        $"提案「{located.Change.Title}」定位失敗（找不到目標原文），無法套用。");
+            }
+        }
+        return (resolved, null);
+    }
+
+    /// <summary>
+    /// 把已接受且已解析位置的變更套用到原文，回傳新內容。
+    /// 依位置由後往前套用，前面的位置才不會被後面的修改推移。
     /// 變更範圍重疊時回傳錯誤（不寫入）。
     /// </summary>
     public static (bool Ok, string? Error, string? NewContent) Apply(
-        string content, IReadOnlyList<LocatedChange> accepted)
+        string content, IReadOnlyList<(LocatedChange Located, int Index)> resolved)
     {
-        // 只套用定位成功的；定位失敗的若被接受，視為錯誤（前端不該讓使用者接受它）。
-        var bad = accepted.FirstOrDefault(c => c.Status != "ok");
-        if (bad is not null)
-            return (false, $"提案「{bad.Change.Title}」定位狀態為 {bad.Status}，無法套用。", null);
-
-        // 檢查範圍重疊（add 的範圍視為錨點本身）。
-        var ranges = accepted
-            .Select(c => (Start: c.Index, End: c.Index + c.Change.TargetText.Length, c.Change.Title))
+        var ranges = resolved
+            .Select(r => (Start: r.Index,
+                          End: r.Index + r.Located.Change.TargetText.Length,
+                          r.Located.Change.Title))
             .OrderBy(r => r.Start)
             .ToList();
         for (var i = 1; i < ranges.Count; i++)
@@ -150,17 +311,19 @@ public static class ProposalService
         }
 
         var result = content;
-        // OrderByDescending：由後往前。VB 對照：OrderByDescending(Function(c) c.Index)。
-        foreach (var located in accepted.OrderByDescending(c => c.Index))
+        foreach (var (located, index) in resolved.OrderByDescending(r => r.Index))
         {
             var change = located.Change;
+            // Type 已在驗證階段白名單檢查，這裡三種情況寫明，
+            // 不用預設分支吞掉未知類型（複審指出的缺口）。
             result = change.Type switch
             {
-                // add：保留錨點，在其後插入新內容。
-                "add" => result.Insert(located.Index + change.TargetText.Length, change.NewText),
-                // delete / replace：移除 TargetText，換上 NewText（delete 的 NewText 為空）。
-                _ => result.Remove(located.Index, change.TargetText.Length)
-                           .Insert(located.Index, change.NewText),
+                "add" => result.Insert(index + change.TargetText.Length, change.NewText),
+                "delete" => result.Remove(index, change.TargetText.Length),
+                "replace" => result.Remove(index, change.TargetText.Length)
+                                   .Insert(index, change.NewText),
+                _ => throw new InvalidOperationException(
+                    $"未知的提案類型「{change.Type}」，應在驗證階段就被拒絕。"),
             };
         }
         return (true, null, result);

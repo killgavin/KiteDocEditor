@@ -1,93 +1,147 @@
 # KiteDocEditor（AI 文件修改工具）
 
 個人用文件修改工具：用文字指令請 AI 提出變更，逐處看 diff 確認後才寫回檔案。
-完整需求與定案見規劃書（`~/workspace/your_files/ai-doc-editor/AI文件修改工具規劃書.md`）。
+完整需求與定案見 `docs/規劃書.md`。
 
-## 目前進度：階段一 PoC
+## 目前進度：階段二（本機驗證完成，待 RD-04 實機）
 
-- ✅ 本機測試 Markdown 的唯讀顯示（閱讀模式＋原始碼模式）
-- ✅ 示範變更提案（後端寫死，模擬 AI 回傳）：新增／修改／刪除／錯字修正各一處
-- ✅ 兩處以上先跳提醒（分列指定變更與連帶影響）
-- ✅ 顏色標記、diff 預覽、逐處接受／拒絕、錯字修正一鍵全拒
-- ✅ 確認後寫回；寫入前備份（每檔保留最近 20 份）
-- ✅ 外部修改偵測（開啟後檔案被改過就拒絕寫入）
-- ✅ 編碼保留（UTF-8／UTF-8 BOM／Big5／UTF-16）與換行保留（CRLF／LF）
-- ❌ 尚未接 AI／LLM share（階段二）
-- ❌ 尚未開放 D、E 碟與存取密碼（階段二；目前只讀寫 `sample/`、只綁 localhost）
+- ✅ 存取密碼：PBKDF2 雜湊、首次設定引導、登入限速、HttpOnly＋SameSite=Strict cookie
+- ✅ HTTPS：Kestrel 直接掛憑證；未設憑證只綁 localhost，不默默對內網開 HTTP
+- ✅ 檔案瀏覽：設定允許根目錄（正式 D:\、E:\）、子目錄瀏覽、文字檔白名單、最近開啟
+- ✅ 路徑防護：正規化檢查、逐層 reparse point（junction/symlink）阻擋、排除工具與備份目錄
+- ✅ LLM share 整合：模型選擇清單（GET /models）、結構化提案、編輯規則提示詞
+- ✅ 提案嚴格驗證：未知欄位/Type 白名單/長度上限、模型不得指定路徑
+- ✅ 重複目標候選選擇、previewHash（HMAC）綁定預覽與寫回
+- ✅ 寫回安全：Big5 例外回退拒寫、編碼不確定禁止寫入、混合換行拒寫、
+  每檔鎖＋暫存檔＋File.Replace 原子替換、備份路徑雜湊隔離每檔 20 份
+- ⚠️ 真實 LLM share 未驗證（等 Gavin 填入金鑰）；手機憑證信任行為未驗證
+
+核心原則：**AI 只能提案，不能直接寫檔。** 提案是結構化資料，
+由本程式嚴格驗證、定位後產生 diff，使用者逐處確認並預覽，
+才由 TextFileService 原子寫回。
 
 ## 架構與資料流向
 
 ```
 瀏覽器（wwwroot/ 原生 HTML/CSS/JS）
-   │  fetch JSON
+   │  fetch JSON（cookie 驗證＋CSRF 來源檢查）
    ▼
-ASP.NET Core Minimal API（Program.cs 路由）
-   ├─ ProposalService：提案產生（階段一示範資料）／定位驗證／套用
+ASP.NET Core Minimal API（Program.cs 路由＋驗證中介軟體）
+   ├─ AuthService：密碼雜湊、session、登入限速
+   ├─ PathGuard：根目錄瀏覽與路徑防護
+   ├─ LlmService：LLM share 呼叫（/models、/chat/completions）
+   ├─ ProposalService：提案嚴格驗證、定位、套用
    ├─ DiffService：行級 diff（Myers 演算法，自行實作）
-   └─ TextFileService：讀寫檔案、編碼與換行保留、備份、外部修改偵測
+   └─ TextFileService：讀寫、編碼/換行保留、備份、原子替換
    ▼
-sample/*.md（階段一）→ D:\、E:\（階段二）
+D:\、E:\ 文字檔（設定 AllowedRoots）＋ backups/（備份）
 ```
-
-核心原則：**AI 只能提案，不能直接寫檔。** 提案是結構化資料
-（類型、目標原文、周邊上下文、新內容），由本程式驗證定位後產生 diff，
-使用者逐處確認，才由 TextFileService 寫回。階段二接 LLM share 時，
-只需要把 `ProposalService.CreateDemoProposals()` 換成呼叫 API 並解析回傳，
-定位、diff、寫回邏輯都不用改。
 
 ## 檔案清單
 
 | 檔案 | 用途 |
 |---|---|
-| `Program.cs` | 程式進入點與 API 路由（Minimal API） |
-| `Models.cs` | 資料模型：變更提案、檔案資訊、API 請求 |
-| `ProposalService.cs` | 示範提案、定位驗證（原文＋上下文）、套用變更 |
+| `Program.cs` | 程式進入點、API 路由、驗證/CSRF 中介軟體、HTTPS 設定 |
+| `AppSettings.cs` | 本機設定 settings.local.json 讀寫、環境變數覆寫 |
+| `AuthService.cs` | PBKDF2 密碼雜湊、session、登入限速 |
+| `PathGuard.cs` | 允許根目錄、瀏覽、路徑穿越與 junction/symlink 防護 |
+| `LlmService.cs` | LLM share 呼叫、系統提示詞（編輯規則） |
+| `MockLlm.cs` | 本機測試假 LLM（Base URL 設 mock:// 才啟用，正式勿用） |
+| `ProposalService.cs` | 提案嚴格驗證、定位（原文＋上下文＋候選）、套用 |
 | `DiffService.cs` | 行級 diff（Myers 演算法） |
-| `TextFileService.cs` | 檔案讀寫、編碼偵測、備份、外部修改偵測 |
-| `wwwroot/index.html` | 主畫面結構 |
-| `wwwroot/app.js` | 前端邏輯（提案流程、顏色標記、diff 顯示） |
-| `wwwroot/style.css` | 樣式（新增綠／刪除紅／修改黃／錯字紫） |
-| `sample/範例文件.md` | 階段一測試文件（含錯字與重複段落範例） |
-| `sample-original/範例文件.md` | 範例文件原始副本，還原用 |
-| `backups/` | 寫入前備份（自動產生，每檔保留最近 20 份） |
+| `TextFileService.cs` | 讀寫、編碼偵測、備份、原子替換、外部修改偵測 |
+| `Models.cs` | 資料模型 |
+| `wwwroot/` | 前端（登入、瀏覽、設定、提案流程、顏色標記、diff） |
+| `settings.example.json` | 設定範本（複製為 settings.local.json 後修改） |
+| `docs/規劃書.md` | 需求、定案、複審 P1 驗收清單 |
 
-每個 `.cs` 檔開頭都有中文說明，C# 特有寫法（lambda、record、屬性、
-async/await、LINQ 等）在註解中對照了 VB.NET 概念，邊看邊學。
+每個 `.cs` 檔開頭都有中文說明，C# 特有寫法在註解中對照 VB.NET 概念。
 
 ## 想改某功能，去哪個檔案？
 
 | 想改的東西 | 去哪裡 |
 |---|---|
-| 示範提案內容 | `ProposalService.cs` 的 `CreateDemoProposals()` |
-| 提案定位規則（上下文比對） | `ProposalService.cs` 的 `Locate()` |
-| 備份保留份數 | `TextFileService.cs` 的 `CreateBackup()`（目前 20） |
-| 允許的副檔名／檔案範圍 | `TextFileService.cs` 開頭的 `AllowedExtensions` 與 `SampleDir` |
-| 監聽位址／連接埠 | `Program.cs` 的 `urls`，或環境變數 `KITE_DOC_EDITOR_URLS` |
+| 允許根目錄／連接埠／憑證 | `settings.local.json`（見下） |
+| 允許的副檔名 | `PathGuard.cs` 的 `AllowedExtensions` |
+| AI 編輯規則提示詞 | `LlmService.cs` 的 `SystemPrompt` |
+| 提案驗證上限 | `ProposalService.cs` 開頭常數 |
+| 備份保留份數 | `TextFileService.cs` 的 `BackupKeepCount`（20） |
+| 登入限速／session 效期 | `AuthService.cs` 開頭常數 |
 | 畫面版面與顏色 | `wwwroot/index.html`、`wwwroot/style.css` |
 | 提案互動流程 | `wwwroot/app.js` |
-| 新增 API 路由 | `Program.cs` 加一行 `app.MapGet/MapPost` |
+
+## 設定（settings.local.json）
+
+第一次啟動若無設定檔，用預設值（根目錄 D:\、E:\，只綁 localhost）。
+把 `settings.example.json` 複製為 `settings.local.json` 後修改；
+此檔含密碼雜湊與（可選）金鑰，已被 .gitignore 排除，**不要進版控、不要外傳**。
+
+| 欄位 | 說明 |
+|---|---|
+| `AllowedRoots` | 允許瀏覽的根目錄，例如 `["D:\\", "E:\\"]` |
+| `BackupDir` | 備份資料夾（相對路徑以程式目錄為基準） |
+| `PasswordHash` | 存取密碼雜湊，首次開啟網頁設定時自動寫入，勿手改 |
+| `LlmBaseUrl` | LLM share 位址，預設 `https://llm-share.duotify.com/v1` |
+| `LlmModel` | 目前模型，預設 `deepseek-v4.1-flash`，也可在網頁切換 |
+| `LlmApiKey` | 金鑰（可選；建議改用環境變數 `LLM_SHARE_API_KEY`） |
+| `CertPath` / `CertPassword` | HTTPS 憑證 .pfx 路徑與密碼，設定後對內網開放 HTTPS |
+| `HttpsPort` | HTTPS 連接埠，預設 5443 |
+| `AllowHttpOnLan` | HTTP 例外模式（明文），預設 false，見下方風險說明 |
+| `HttpPort` | HTTP 連接埠，預設 5080（只綁 localhost 時用） |
+
+環境變數覆寫：`KITE_DOC_EDITOR_SETTINGS`（設定檔路徑）、
+`KITE_DOC_EDITOR_URLS`（監聽位址，開發測試用）、
+`LLM_SHARE_API_KEY`、`LLM_SHARE_BASE_URL`。
+
+金鑰填法二選一：① 網頁「AI 設定」區貼上儲存（寫入本機設定，只寫不顯示）；
+② 設定環境變數 `LLM_SHARE_API_KEY` 後啟動。程式不記錄、不回傳金鑰值。
+
+## HTTPS 憑證（私有 CA，一次性信任）
+
+目標：手機經 SSL VPN 連 `https://RD-04:5443` 不跳警告。
+作法：自建私有 CA 簽一張伺服器憑證，CA 憑證在電腦與手機各安裝信任一次。
+
+在 RD-04 上用 PowerShell 產生（需 OpenSSL，或用 .NET 內建指令產生自簽後再匯出）：
+
+```powershell
+# 1. 產生私有 CA
+openssl req -x509 -newkey rsa:2048 -keyout ca-key.pem -out ca.pem -days 3650 -nodes -subj "/CN=KiteDocEditor CA"
+# 2. 產生伺服器憑證請求（SAN 換成 RD-04 的主機名稱與內網 IP）
+openssl req -newkey rsa:2048 -keyout server-key.pem -out server.csr -nodes -subj "/CN=RD-04"
+# 3. 用 CA 簽發（san.cnf 內容：subjectAltName=DNS:RD-04,IP:<RD-04內網IP>）
+openssl x509 -req -in server.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -out server.pem -days 825 -extfile san.cnf
+# 4. 打包成 Kestrel 用的 .pfx（密碼自定，填入設定 CertPassword）
+openssl pkcs12 -export -out server.pfx -inkey server-key.pem -in server.pem
+```
+
+設定 `CertPath` 指向 server.pfx、`CertPassword` 填打包密碼，重啟後即走 HTTPS。
+信任安裝：Windows 把 ca.pem 匯入「受信任的根憑證授權單位」；
+Android 設定 → 安全性 → 加密與憑證 → 安裝 CA 憑證，選 ca.pem。
+（Android 使用者 CA 信任行為依版本與裝置政策而異，需實機驗證；
+CA 私鑰 ca-key.pem 請妥善保管，不要放在工具目錄或分享出去。）
+
+### HTTP 例外模式（測不通 HTTPS 才用）
+
+`AllowHttpOnLan: true` 後對內網開放 HTTP。**剩餘風險**：密碼、cookie、
+文件內容在內網同網段為明文，可能被竊聽或重放；登入後等於 D/E 碟寫入權。
+啟用前務必用 Windows 防火牆把該連接埠的來源限制在最少必要範圍
+（例如只允許 SSL VPN 網段），並確認符合公司政策。
 
 ## 本機執行（開發測試）
 
 需求：.NET SDK 10（LTS）。
 
 ```powershell
-# 工作目錄切到專案根目錄（KiteDocEditor.csproj 所在處）
 cd <專案路徑>\kite-doc-editor
 dotnet run
+# 瀏覽器開 http://localhost:5080，第一次會引導設定存取密碼
 ```
 
-啟動後瀏覽器開 <http://localhost:5080>。
-（在晴空的 Linux 虛擬電腦上，dotnet 在 `~/workspace/tools/dotnet/dotnet`，
-指令為 `~/workspace/tools/dotnet/dotnet run`，工作目錄同上。）
+沒有真實金鑰想先試流程：`$env:LLM_SHARE_BASE_URL="mock://local"`、
+`$env:LLM_SHARE_API_KEY="test"` 後啟動，AI 設定區會顯示 mock 位址，
+提案為寫死的示範內容（對應 sample/範例文件.md）。正式使用務必移除。
 
-還原範例文件到初始狀態：
-
-```powershell
-Copy-Item sample-original\範例文件.md sample\範例文件.md -Force
-```
-
-## Windows 發佈單一 exe（階段二在 RD-04 用）
+## Windows 發佈與 RD-04 部署
 
 在裝有 .NET SDK 的 Windows 電腦上，於專案根目錄執行：
 
@@ -98,25 +152,31 @@ dotnet publish -c Release -r win-x64 --self-contained true `
 
 - 產出在 `bin\Release\net10.0\win-x64\publish\KiteDocEditor.exe`
 - `--self-contained` 表示 exe 內含 .NET 執行環境，RD-04 不需另外安裝 .NET
-- 部署時把 `KiteDocEditor.exe` 與 `wwwroot\` 資料夾一起複製過去
-  （靜態檔案不包進單一 exe）；`sample\` 階段二改讀 D、E 碟後不需要
-- 讓手機經 VPN 連入：設定環境變數 `KITE_DOC_EDITOR_URLS=http://0.0.0.0:5080`
-  後再啟動，並在 Windows 防火牆允許該連接埠（階段二配合存取密碼一起做）
+- 部署：把 `KiteDocEditor.exe`、`wwwroot\` 資料夾、`settings.local.json`
+  （先照範本改好根目錄與憑證路徑）一起複製到 RD-04 固定資料夾
+- 雙擊 exe 啟動；開機自動啟動可用工作排程器（登入時執行）或捷徑放啟動資料夾
+- 防火牆：允許該 exe 或 HTTPS 連接埠（5443）入站，來源盡量限縮
+- 手機經 SSL VPN 連 `https://RD-04:5443`（名稱解析不到就用內網 IP，
+  但憑證 SAN 要含該 IP）
 
 ## 相依套件與供應鏈
 
 | 套件 | 用途 | 來源 |
 |---|---|---|
 | Markdig | Markdown 轉 HTML | 作者 Alexandre Mutel（法國），BSD-2，已查證非紅 |
-| （.NET 10 內含）System.Text.Encoding.CodePages | Big5 等傳統編碼支援 | 微軟官方，框架內含不需另外下載 |
+| （.NET 10 內含）System.Text.Encoding.CodePages | Big5 等傳統編碼 | 微軟官方，框架內含 |
 
 diff 自行實作，前端不用框架，相依維持最小。
 
-## 已知限制（階段一）
+## 已知限制
 
-- 只讀寫 `sample/` 內的 `.md`／`.txt`，只綁 localhost，無存取密碼。
-- 提案為寫死示範資料，與範例文件內容綁定；換一份文件多數提案會定位失敗
-  （這是刻意的，用來驗證定位失敗的處理）。
-- 混合換行（CRLF 與 LF 混雜）的檔案，寫回時統一為 CRLF。
-- 編碼偵測：無 BOM 且非合法 UTF-8 的檔案一律視為 Big5。
-- 提案組存在伺服器記憶體，服務重啟後失效，需重新產生提案。
+- 真實 LLM share 尚未驗證（等金鑰填入後實測模型回傳格式與提案品質）。
+- 手機 CA 憑證信任行為未驗證（依 Android 版本與裝置政策）。
+- 提案組與 session 存記憶體，服務重啟後需重新登入、重新產生提案。
+- 原子替換（File.Replace）會換掉檔案身分：Windows ACL/擁有者可能變為
+  執行服務帳號的預設繼承；一般個人文件無影響，特殊權限檔案請留意。
+- 原子替換前外部程式並發修改的極短競態窗口仍存在（已接受，見規劃書）。
+- 編碼偵測：UTF-8/Big5 雙重有效需人工確認；其他傳統編碼（如 GBK）不支援，
+  會被判為無法辨識而拒開。
+- 混合換行檔案拒絕寫入，需先統一換行。
+- 文件送 AI 上限 200,000 字元。

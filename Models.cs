@@ -14,16 +14,18 @@
 namespace KiteDocEditor;
 
 /// <summary>
-/// 一處變更提案。階段二由 AI 回傳這種結構，階段一由後端寫死的示範資料產生。
+/// 一處變更提案。階段二由 AI 回傳這種結構，經嚴格驗證後才建立。
 /// 定位方式：TargetText（目標原文）＋ ContextBefore/ContextAfter（周邊上下文），
 /// 不靠行號，避免文件被改過後位置跑掉。
+/// 注意：提案裡沒有、也不允許有檔案路徑欄位——改哪個檔案由使用者開啟的
+/// 檔案決定，模型無權指定（P1-03）。
 /// </summary>
 public sealed record ChangeProposal
 {
-    /// <summary>提案編號（同一組提案內唯一），前端接受/拒絕時用它指認。</summary>
+    /// <summary>提案編號（同一組提案內唯一），由伺服器指派，前端接受/拒絕時用它指認。</summary>
     public required string Id { get; init; }
 
-    /// <summary>變更類型："add"（新增）/ "delete"（刪除）/ "replace"（修改）。</summary>
+    /// <summary>變更類型："add"（新增）/ "delete"（刪除）/ "replace"（修改）。白名單驗證。</summary>
     public required string Type { get; init; }
 
     /// <summary>分類："normal"（一般變更）/ "typo"（錯字標點修正，獨立標示、可一鍵全拒）。</summary>
@@ -35,7 +37,7 @@ public sealed record ChangeProposal
     /// <summary>給人看的標題，例如「更新目前狀態」。</summary>
     public required string Title { get; init; }
 
-    /// <summary>變更理由（階段二由 AI 說明為什麼要連帶改這裡）。</summary>
+    /// <summary>變更理由（AI 說明為什麼要連帶改這裡）。</summary>
     public string Reason { get; init; } = "";
 
     /// <summary>
@@ -50,7 +52,7 @@ public sealed record ChangeProposal
     /// <summary>目標原文後面的上下文。</summary>
     public string ContextAfter { get; init; } = "";
 
-    /// <summary>新內容。delete 時為空字串；add 時為要插入的文字。</summary>
+    /// <summary>新內容。delete 時必須為空字串；add/replace 時不可為空。</summary>
     public string NewText { get; init; } = "";
 }
 
@@ -59,16 +61,23 @@ public sealed record LocatedChange
 {
     public required ChangeProposal Change { get; init; }
 
-    /// <summary>定位狀態："ok" / "not-found"（找不到）/ "multiple"（出現多次，無法確定）。</summary>
+    /// <summary>定位狀態："ok" / "not-found"（找不到）/ "multiple"（出現多次，需使用者選擇）。</summary>
     public required string Status { get; init; }
 
-    /// <summary>定位成功時，TargetText 在原文中的起始字元位置；失敗時為 -1。</summary>
+    /// <summary>定位成功（ok）時 TargetText 的起始字元位置；否則為 -1。</summary>
     public int Index { get; init; } = -1;
+
+    /// <summary>
+    /// multiple 時所有候選位置（起始字元位置），讓使用者選要改哪一處（P1-04）。
+    /// 伺服器不自行猜測。
+    /// </summary>
+    public IReadOnlyList<int> Candidates { get; init; } = Array.Empty<int>();
 }
 
 /// <summary>讀檔結果：內容（已正規化為 LF 換行）＋寫回時要保留的格式資訊。</summary>
 public sealed record TextFileContent
 {
+    /// <summary>顯示用檔名（不含路徑）。</summary>
     public required string Name { get; init; }
 
     /// <summary>文件文字內容，換行一律正規化為 \n（寫回時再還原成原格式）。</summary>
@@ -77,18 +86,36 @@ public sealed record TextFileContent
     /// <summary>偵測到的編碼名稱："utf-8" / "utf-8-bom" / "big5" / "utf-16le" / "utf-16be"。</summary>
     public required string EncodingName { get; init; }
 
-    /// <summary>偵測到的換行格式："CRLF" 或 "LF"。</summary>
+    /// <summary>
+    /// 編碼是否確定。false 表示 UTF-8 與 Big5 雙重有效、無法分辨（P1-05）：
+    /// 可唯讀瀏覽，但寫入前必須由使用者人工確認編碼。
+    /// </summary>
+    public bool EncodingCertain { get; init; } = true;
+
+    /// <summary>偵測到的換行格式："CRLF" / "LF" / "mixed"（混合，拒絕寫入）。</summary>
     public required string Newline { get; init; }
 
     /// <summary>原始位元組的 SHA-256（十六進位），寫回前比對用來偵測外部修改。</summary>
     public required string Hash { get; init; }
+
+    /// <summary>是否可寫入（編碼確定、換行不混合、非二進位）。</summary>
+    public bool Writable { get; init; } = true;
+
+    /// <summary>不可寫入的原因（Writable 為 false 時顯示給使用者）。</summary>
+    public string? WriteBlockReason { get; init; }
 }
 
 /// <summary>一組提案（同一次指令產生的所有變更），存在伺服器記憶體中。</summary>
 public sealed record ProposalSet
 {
     public required string Id { get; init; }
-    public required string FileName { get; init; }
+
+    /// <summary>目標檔案的根目錄編號與相對路徑（前端指認用，不含絕對路徑）。</summary>
+    public required string RootId { get; init; }
+    public required string RelativePath { get; init; }
+
+    /// <summary>目標檔案完整路徑（僅伺服器內部使用，不回傳前端）。</summary>
+    public required string FullPath { get; init; }
 
     /// <summary>產生提案當下檔案的雜湊，寫回時若檔案已被外部修改就拒絕。</summary>
     public required string BaseHash { get; init; }
@@ -96,17 +123,47 @@ public sealed record ProposalSet
     /// <summary>產生提案當下的原文快照（預覽 diff 以它為基準）。</summary>
     public required string OriginalContent { get; init; }
 
+    /// <summary>使用者人工確認的編碼（編碼不確定時才需要），寫回時以它為準。</summary>
+    public string? ConfirmedEncoding { get; init; }
+
     public required IReadOnlyList<LocatedChange> Changes { get; init; }
 }
 
 /// <summary>diff 的一行。Type："context"（未改）/ "add"（新增行）/ "delete"（刪除行）。</summary>
 public sealed record DiffLine(string Type, string Text);
 
+/// <summary>瀏覽目錄時的一筆項目（資料夾或文字檔）。</summary>
+public sealed record BrowseEntry(string Name, string RelativePath, bool IsDirectory, long? Size);
+
+/// <summary>最近開啟的一筆紀錄（存進本機設定）。</summary>
+public sealed record RecentFile(string RootId, string RelativePath, string Name, DateTimeOffset OpenedAt);
+
 // ---------- API 請求模型 ----------
 // VB.NET 對照：相當於 Web API 的 DTO Class，屬性由 JSON 自動對應填入。
 
-public sealed record DemoProposalRequest(string FileName);
+public sealed record PasswordRequest(string Password);
 
-public sealed record PreviewRequest(string ProposalSetId, string[] AcceptedIds);
+public sealed record ProposalRequest(
+    string RootId, string Path, string Instruction, string? ConfirmedEncoding);
 
-public sealed record ApplyRequest(string ProposalSetId, string[] AcceptedIds);
+/// <summary>
+/// 預覽請求。Selections：multiple 提案的使用者選擇，
+/// 鍵是提案 Id、值是候選序號（第幾個候選位置）。
+/// VB.NET 對照：Dictionary(Of String, Integer)。
+/// </summary>
+public sealed record PreviewRequest(
+    string ProposalSetId, string[] AcceptedIds,
+    Dictionary<string, int>? Selections);
+
+/// <summary>
+/// 套用請求。PreviewHash 是預覽時伺服器以 HMAC 算出的綁定值（P1-04）：
+/// 套用內容必須與預覽過的完全一致，否則拒絕，避免跳過預覽直接寫回。
+/// </summary>
+public sealed record ApplyRequest(
+    string ProposalSetId, string[] AcceptedIds,
+    Dictionary<string, int>? Selections, string PreviewHash);
+
+public sealed record ModelSettingRequest(string Model);
+
+/// <summary>設定 API 金鑰（只寫入、不回傳；空字串表示清除）。</summary>
+public sealed record ApiKeyRequest(string ApiKey);

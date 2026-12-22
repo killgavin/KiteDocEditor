@@ -1,68 +1,124 @@
 <!DOCTYPE html>
 <!--
   index.html：主畫面結構。原生 HTML/CSS/JS，不用框架。
-  版面：上方工具列（檔案選擇＋模式切換）、中間文件區（唯讀）、
-        下方小輸入框；提案面板與 diff 面板在文件區下方展開。
+  版面：登入/首次設定 → 左側檔案瀏覽（根目錄/子目錄/最近開啟）＋設定區，
+        右側文件唯讀顯示＋提案/diff 面板，下方小輸入框。
+  手機寬度時改為上下排列。
 -->
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <!-- viewport：手機上正確縮放，階段二手機經 VPN 使用時需要。 -->
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>KiteDocEditor（階段一 PoC）</title>
+  <title>KiteDocEditor</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <h1>KiteDocEditor <span class="badge">階段一 PoC・示範提案</span></h1>
-    <div class="toolbar">
-      <label>檔案
-        <select id="fileSelect"></select>
+  <!-- 登入 / 首次設定密碼（未登入時只顯示這裡） -->
+  <section id="authView" class="auth" hidden>
+    <h1>KiteDocEditor</h1>
+    <p id="authHint" class="meta"></p>
+    <form id="authForm">
+      <label>存取密碼
+        <input id="authPassword" type="password" autocomplete="current-password" required>
       </label>
-      <button id="reloadBtn" type="button">重新載入</button>
-      <span class="spacer"></span>
-      <button id="modeRenderBtn" type="button" class="mode active">閱讀模式</button>
-      <button id="modeSourceBtn" type="button" class="mode">原始碼模式</button>
-    </div>
-    <p id="fileMeta" class="meta"></p>
-  </header>
+      <label id="authConfirmRow" hidden>再次輸入密碼
+        <input id="authPassword2" type="password" autocomplete="new-password">
+      </label>
+      <button id="authSubmit" type="submit" class="primary">登入</button>
+      <p id="authError" class="status error"></p>
+    </form>
+  </section>
 
-  <main>
-    <!-- 文件唯讀顯示：閱讀模式顯示渲染後 HTML，原始碼模式顯示原文＋顏色標記。 -->
-    <section id="docView" class="doc"></section>
-    <pre id="sourceView" class="doc source" hidden></pre>
-
-    <!-- 提案面板：逐處接受/拒絕。 -->
-    <section id="proposalPanel" hidden>
-      <h2>變更提案 <span id="proposalSummary" class="meta"></span></h2>
-      <div class="panel-actions">
-        <button id="rejectTyposBtn" type="button">一鍵拒絕全部錯字修正</button>
-        <button id="previewBtn" type="button">預覽 diff</button>
-        <button id="applyBtn" type="button" class="primary">確認寫回檔案</button>
-        <button id="cancelBtn" type="button">取消提案</button>
+  <div id="appView" hidden>
+    <header>
+      <h1>KiteDocEditor <span class="badge">階段二</span></h1>
+      <div class="toolbar">
+        <span id="currentFile" class="meta">尚未開啟檔案</span>
+        <span class="spacer"></span>
+        <button id="modeRenderBtn" type="button" class="mode active">閱讀模式</button>
+        <button id="modeSourceBtn" type="button" class="mode">原始碼模式</button>
+        <button id="logoutBtn" type="button">登出</button>
       </div>
-      <ul id="changeList"></ul>
-    </section>
+      <p id="fileMeta" class="meta"></p>
+      <p id="encodingRow" class="meta" hidden>
+        編碼不確定，請確認此檔案編碼：
+        <select id="encodingSelect">
+          <option value="utf-8">UTF-8</option>
+          <option value="big5">Big5</option>
+        </select>
+        （確認後才能下指令寫入）
+      </p>
+    </header>
 
-    <!-- diff 面板：Git diff 樣式逐行顯示。 -->
-    <section id="diffPanel" hidden>
-      <h2>Diff 預覽</h2>
-      <pre id="diffView"></pre>
-    </section>
+    <div class="layout">
+      <aside>
+        <section class="side-panel">
+          <h2>檔案瀏覽</h2>
+          <div class="toolbar">
+            <select id="rootSelect" aria-label="根目錄"></select>
+            <button id="upBtn" type="button">上一層</button>
+          </div>
+          <p id="browsePath" class="meta"></p>
+          <ul id="browseList" class="browse"></ul>
+        </section>
 
-    <p id="status" class="status" role="status"></p>
-  </main>
+        <section class="side-panel">
+          <h2>最近開啟</h2>
+          <ul id="recentList" class="browse"></ul>
+        </section>
 
-  <!-- 下方小輸入框：階段一不接 AI，送出後載入後端寫死的示範提案。 -->
-  <footer>
-    <div class="input-box">
-      <textarea id="instruction" rows="2"
-        placeholder="輸入修改指令（階段一示範：送出後載入示範提案，不接 AI）"></textarea>
-      <button id="sendBtn" type="button" class="primary">送出</button>
+        <section class="side-panel">
+          <h2>AI 設定</h2>
+          <p id="keyStatus" class="meta"></p>
+          <label>模型
+            <select id="modelSelect"></select>
+          </label>
+          <button id="refreshModelsBtn" type="button">重新載入模型清單</button>
+          <label>LLM share 金鑰（只寫入本機設定，不會顯示）
+            <input id="apiKeyInput" type="password" autocomplete="off"
+                   placeholder="貼上金鑰後按儲存">
+          </label>
+          <button id="saveKeyBtn" type="button">儲存金鑰</button>
+        </section>
+      </aside>
+
+      <main>
+        <section id="docView" class="doc"></section>
+        <pre id="sourceView" class="doc source" hidden></pre>
+
+        <section id="proposalPanel" hidden>
+          <h2>變更提案 <span id="proposalSummary" class="meta"></span></h2>
+          <p id="proposalNote" class="meta"></p>
+          <div class="panel-actions">
+            <button id="rejectTyposBtn" type="button">一鍵拒絕全部錯字修正</button>
+            <button id="previewBtn" type="button">預覽 diff</button>
+            <button id="applyBtn" type="button" class="primary" disabled>
+              確認寫回檔案（先預覽）
+            </button>
+            <button id="cancelBtn" type="button">取消提案</button>
+          </div>
+          <ul id="changeList"></ul>
+        </section>
+
+        <section id="diffPanel" hidden>
+          <h2>Diff 預覽</h2>
+          <pre id="diffView"></pre>
+        </section>
+
+        <p id="status" class="status" role="status"></p>
+      </main>
     </div>
-  </footer>
 
-  <!-- 兩處以上變更的提醒對話框（原生 <dialog>，不用框架）。 -->
+    <footer>
+      <div class="input-box">
+        <textarea id="instruction" rows="2"
+          placeholder="輸入修改指令，例如：把狀態更新為已完成，並補上下一步。明說「請幫我修飾」才會修飾文字。"></textarea>
+        <button id="sendBtn" type="button" class="primary">送出</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 兩處以上變更的提醒對話框 -->
   <dialog id="multiDialog">
     <h2>提醒：這次指令牽動多處變更</h2>
     <p id="multiSummary"></p>

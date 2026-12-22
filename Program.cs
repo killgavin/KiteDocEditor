@@ -1,94 +1,315 @@
 // ============================================================
 // Program.cs：程式進入點與 API 路由（ASP.NET Core Minimal API）
 // ------------------------------------------------------------
-// Minimal API 是 ASP.NET Core 的輕量寫法：不用 Controller 類別，
-// 直接用 app.MapGet / app.MapPost 註冊路由，適合這種個人小工具。
-// VB.NET 對照：相當於主程式 Module 的 Sub Main ＋ 路由設定；
-//              ASP.NET Core 不支援 VB.NET 網站專案，所以這支必須用 C#。
+// 階段二：存取密碼驗證、D/E 碟瀏覽、LLM share 提案、HTTPS。
+// 安全預設：未設定憑證且未開啟 HTTP 例外時，只綁 localhost，
+//           不默默對內網開放 HTTP（複審 P1-01）。
+// VB.NET 對照：相當於主程式 Module 的 Sub Main ＋ 路由設定。
 // C# 差異重點：
-//   1. 頂層陳述式（top-level statements）：不用寫 class Program 和 Main，
-//      檔案由上往下直接執行。VB 沒有對應寫法。
-//   2. Lambda：() => ... 相當於 VB 的 Function() ... 或 Sub() ...。
-//      例如 app.MapGet("/api/files", () => ...) 就是把一個匿名函式註冊成路由處理器。
-//   3. async/await：與 VB 的 Async/Await 概念相同，關鍵字大小寫不同而已。
+//   1. 頂層陳述式：不用寫 class Program 和 Main，由上往下直接執行。
+//   2. Lambda：() => ... 相當於 VB 的 Function() ...。
+//   3. async/await 與 VB 概念相同。
+//   4. 中介軟體（middleware）app.Use(async (context, next) => ...)：
+//      每個請求先經過這段檢查，通過才 next() 放行到路由。
+//      VB WebForms 的 Global.asax Application_BeginRequest 概念類似。
 // ============================================================
 
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using KiteDocEditor;
 using Markdig;
 
-// 建立 Web 應用程式建構器（讀取設定、準備相依注入容器）。
 var builder = WebApplication.CreateBuilder(args);
+var settings = SettingsStore.Current;
 
-// 監聽位址：階段一只綁 localhost（本機測試）。
-// 階段二在 RD-04 上改為內網位址，讓手機經 VPN 連入；
-// 可用環境變數 KITE_DOC_EDITOR_URLS 覆寫，不必改程式。
-var urls = Environment.GetEnvironmentVariable("KITE_DOC_EDITOR_URLS")
-           ?? "http://localhost:5080";
-builder.WebHost.UseUrls(urls);
+// ---------- 監聽位址與 HTTPS ----------
+// 優先序：環境變數覆寫（開發/測試）> 憑證 HTTPS > HTTP 例外 > 只綁 localhost。
+var envUrls = Environment.GetEnvironmentVariable("KITE_DOC_EDITOR_URLS");
+string listenDescription;
+if (!string.IsNullOrWhiteSpace(envUrls))
+{
+    builder.WebHost.UseUrls(envUrls);
+    listenDescription = envUrls + "（環境變數覆寫）";
+}
+else if (!string.IsNullOrWhiteSpace(settings.CertPath))
+{
+    // Kestrel 直接掛憑證，不需 IIS 或反向代理（複審收斂方案）。
+    builder.WebHost.ConfigureKestrel(kestrel =>
+    {
+        kestrel.ListenAnyIP(settings.HttpsPort, listen =>
+        {
+            listen.UseHttps(settings.CertPath, settings.CertPassword);
+        });
+    });
+    listenDescription = $"https://0.0.0.0:{settings.HttpsPort}";
+}
+else if (settings.AllowHttpOnLan)
+{
+    builder.WebHost.UseUrls($"http://0.0.0.0:{settings.HttpPort}");
+    listenDescription = $"http://0.0.0.0:{settings.HttpPort}（HTTP 例外模式：明文傳輸）";
+    Console.WriteLine("警告：HTTP 例外模式，密碼與內容在內網為明文。請確認防火牆已限縮來源，見 README。");
+}
+else
+{
+    builder.WebHost.UseUrls($"http://localhost:{settings.HttpPort}");
+    listenDescription = $"http://localhost:{settings.HttpPort}（只綁本機；設定憑證後才對內網開放）";
+}
 
 var app = builder.Build();
 
-// 提供 wwwroot/ 內的靜態檔案（index.html、app.js、style.css）。
-// UseDefaultFiles 讓「/」自動對應到 index.html。
+// ---------- 驗證與 CSRF 中介軟體 ----------
+// 全部 /api/* 都要登入，只有 auth/status、auth/setup、auth/login 例外。
+// 寫入類 POST 另外檢查 Origin/Referer 必須與 Host 相同（防 CSRF，P1-01）。
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path.Value ?? "";
+    if (path.StartsWith("/api/", StringComparison.Ordinal))
+    {
+        var isPublic = path is "/api/auth/status" or "/api/auth/setup" or "/api/auth/login";
+        if (!isPublic)
+        {
+            var token = context.Request.Cookies[AuthService.CookieName];
+            if (!AuthService.IsAuthenticated(token))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await context.Response.WriteAsJsonAsync(
+                    new { error = "尚未登入或登入已過期。" });
+                return;
+            }
+        }
+
+        if (HttpMethods.IsPost(context.Request.Method))
+        {
+            // 瀏覽器 fetch 同源 POST 會帶 Origin；跨站偽造請求的 Origin 會不同。
+            var origin = context.Request.Headers.Origin.ToString();
+            var referer = context.Request.Headers.Referer.ToString();
+            var host = context.Request.Host.Value;
+            bool OriginOk(string value) =>
+                Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+                string.Equals(uri.Authority, host, StringComparison.OrdinalIgnoreCase);
+
+            var ok = origin.Length > 0 ? OriginOk(origin)
+                   : referer.Length > 0 ? OriginOk(referer)
+                   : false; // 兩個都沒有：不是正常瀏覽器請求，拒絕
+            if (!ok)
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(
+                    new { error = "來源檢查失敗（CSRF 防護）。" });
+                return;
+            }
+        }
+    }
+    await next();
+});
+
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-// Markdown 轉 HTML 的管線。DisableHtml：文件內的原始 HTML 不直接輸出，
-// 避免文件內容夾帶 script 在瀏覽器執行（文件是自己的，但習慣先養好）。
+// Markdown 轉 HTML：DisableHtml 避免文件內原始 HTML 被執行。
 var markdownPipeline = new MarkdownPipelineBuilder()
-    .UseAdvancedExtensions()   // 表格、任務清單等常用擴充
+    .UseAdvancedExtensions()
     .DisableHtml()
     .Build();
 
-// 提案組暫存（記憶體）：產生提案後存這裡，前端用 ProposalSetId 指認。
-// ConcurrentDictionary 是執行緒安全的 Dictionary，VB 也有同一個類別可用。
+// 提案組暫存（記憶體）。
 var proposalSets = new ConcurrentDictionary<string, ProposalSet>();
 
-// ---------- API：檔案清單 ----------
-app.MapGet("/api/files", () =>
+// previewHash 的 HMAC 秘密：程序啟動時隨機產生，只存在記憶體（P1-04）。
+var previewSecret = RandomNumberGenerator.GetBytes(32);
+
+string ComputePreviewHash(ProposalSet set, string[] acceptedIds,
+                          Dictionary<string, int>? selections)
 {
-    return Results.Ok(new { files = TextFileService.ListFiles() });
+    // 正規化輸入後算 HMAC：提案組、檔案基準雜湊、接受清單（排序）、候選選擇（排序）。
+    var acceptedPart = string.Join(",", acceptedIds.OrderBy(x => x, StringComparer.Ordinal));
+    var selectionPart = selections is null
+        ? ""
+        : string.Join(",", selections
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => $"{kv.Key}={kv.Value}"));
+    var payload = $"{set.Id}|{set.BaseHash}|{acceptedPart}|{selectionPart}";
+    using var hmac = new HMACSHA256(previewSecret);
+    return Convert.ToHexString(
+        hmac.ComputeHash(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
+}
+
+// ---------- API：登入狀態 / 首次設定 / 登入 / 登出 ----------
+app.MapGet("/api/auth/status", (HttpContext ctx) => Results.Ok(new
+{
+    PasswordSet = AuthService.PasswordIsSet,
+    Authenticated = AuthService.IsAuthenticated(ctx.Request.Cookies[AuthService.CookieName]),
+}));
+
+app.MapPost("/api/auth/setup", (PasswordRequest request, HttpContext ctx) =>
+{
+    var error = AuthService.SetupPassword(request.Password ?? "");
+    if (error is not null) return Results.BadRequest(new { error });
+    // 設定完成直接登入，省一步。
+    var (result, token) = AuthService.TryLogin(request.Password!, SourceIp(ctx));
+    if (result != "ok") return Results.Ok(new { ok = true });
+    ctx.Response.Cookies.Append(AuthService.CookieName, token!,
+        AuthService.CookieOptions(ctx.Request.IsHttps));
+    return Results.Ok(new { ok = true });
 });
 
-// ---------- API：讀取單一檔案（原文＋渲染後 HTML＋格式資訊） ----------
-app.MapGet("/api/file", (string name) =>
+app.MapPost("/api/auth/login", (PasswordRequest request, HttpContext ctx) =>
 {
-    var file = TextFileService.Read(name);
-    if (file is null)
-        return Results.NotFound(new { error = "檔案不存在或檔名不合法。" });
+    var (result, token) = AuthService.TryLogin(request.Password ?? "", SourceIp(ctx));
+    return result switch
+    {
+        "ok" => LoginOk(ctx, token!),
+        "rate-limited" => Results.Json(
+            new { error = "登入失敗次數過多，請 10 分鐘後再試。" }, statusCode: 429),
+        "not-set" => Results.BadRequest(new { error = "尚未設定密碼，請先完成首次設定。" }),
+        _ => Results.Json(new { error = "密碼不正確。" }, statusCode: 401),
+    };
+
+    static IResult LoginOk(HttpContext ctx, string token)
+    {
+        ctx.Response.Cookies.Append(AuthService.CookieName, token,
+            AuthService.CookieOptions(ctx.Request.IsHttps));
+        return Results.Ok(new { ok = true });
+    }
+});
+
+app.MapPost("/api/auth/logout", (HttpContext ctx) =>
+{
+    AuthService.Logout(ctx.Request.Cookies[AuthService.CookieName]);
+    ctx.Response.Cookies.Delete(AuthService.CookieName);
+    return Results.Ok(new { ok = true });
+});
+
+static string SourceIp(HttpContext ctx) =>
+    ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+// ---------- API：根目錄 / 瀏覽 / 最近開啟 ----------
+app.MapGet("/api/roots", () => Results.Ok(new
+{
+    Roots = PathGuard.Roots.Select((_, i) => new
+    {
+        Id = i.ToString(),
+        Name = PathGuard.RootDisplayName(i),
+    }),
+}));
+
+app.MapGet("/api/browse", (string rootId, string? path) =>
+{
+    var (entries, error) = PathGuard.Browse(rootId, path ?? "");
+    if (entries is null) return Results.BadRequest(new { error });
+    return Results.Ok(new { Entries = entries });
+});
+
+app.MapGet("/api/recent", () => Results.Ok(new
+{
+    Recent = SettingsStore.Current.RecentFiles,
+}));
+
+// ---------- API：讀取檔案 ----------
+app.MapGet("/api/file", (string rootId, string path) =>
+{
+    var (fullPath, error) = PathGuard.Resolve(rootId, path, requireFile: true);
+    if (fullPath is null) return Results.BadRequest(new { error });
+
+    var (file, readError) = TextFileService.Read(fullPath);
+    if (file is null) return Results.BadRequest(new { error = readError });
+
+    SettingsStore.TouchRecent(rootId, path, file.Name);
 
     return Results.Ok(new
     {
         file.Name,
+        RootId = rootId,
+        Path = path,
         file.Content,
         Html = Markdown.ToHtml(file.Content, markdownPipeline),
         file.EncodingName,
+        file.EncodingCertain,
         file.Newline,
         file.Hash,
+        file.Writable,
+        file.WriteBlockReason,
     });
 });
 
-// ---------- API：取得示範提案（階段一模擬 AI 回傳） ----------
-// 階段二：這支改為把文件與使用者指令送到 LLM share，解析回傳的結構化提案。
-app.MapPost("/api/proposals/demo", (DemoProposalRequest request) =>
+// ---------- API：設定（模型、金鑰狀態；金鑰只寫不讀） ----------
+app.MapGet("/api/settings", () => Results.Ok(new
 {
-    var file = TextFileService.Read(request.FileName);
-    if (file is null)
-        return Results.NotFound(new { error = "檔案不存在或檔名不合法。" });
+    Model = SettingsStore.Current.LlmModel,
+    BaseUrl = SettingsStore.LlmBaseUrl,
+    HasApiKey = LlmService.HasApiKey,
+}));
 
-    // 每一處提案都先定位驗證；找不到或出現多次的標記狀態，不直接報錯整組，
-    // 讓前端能顯示哪一處有問題、其餘仍可處理。
-    var located = ProposalService.CreateDemoProposals()
+app.MapPost("/api/settings/model", (ModelSettingRequest request) =>
+{
+    if (string.IsNullOrWhiteSpace(request.Model) || request.Model.Length > 200)
+        return Results.BadRequest(new { error = "模型名稱不合法。" });
+    SettingsStore.Current.LlmModel = request.Model.Trim();
+    SettingsStore.Save();
+    return Results.Ok(new { ok = true, Model = SettingsStore.Current.LlmModel });
+});
+
+app.MapPost("/api/settings/apikey", (ApiKeyRequest request) =>
+{
+    // 只寫入本機設定，不回傳、不記錄。空字串清除。
+    SettingsStore.Current.LlmApiKey =
+        string.IsNullOrWhiteSpace(request.ApiKey) ? null : request.ApiKey.Trim();
+    SettingsStore.Save();
+    return Results.Ok(new { ok = true, HasApiKey = LlmService.HasApiKey });
+});
+
+app.MapGet("/api/models", async () =>
+{
+    var (models, error) = await LlmService.ListModelsAsync();
+    if (models is null) return Results.BadRequest(new { error });
+    return Results.Ok(new { Models = models, Current = SettingsStore.Current.LlmModel });
+});
+
+// ---------- API：產生提案（呼叫 LLM share） ----------
+app.MapPost("/api/proposals", async (ProposalRequest request) =>
+{
+    if (string.IsNullOrWhiteSpace(request.Instruction))
+        return Results.BadRequest(new { error = "請輸入修改指令。" });
+    if (request.Instruction.Length > 4000)
+        return Results.BadRequest(new { error = "指令太長（上限 4000 字）。" });
+
+    var (fullPath, error) = PathGuard.Resolve(request.RootId, request.Path, requireFile: true);
+    if (fullPath is null) return Results.BadRequest(new { error });
+
+    var (file, readError) = TextFileService.Read(fullPath);
+    if (file is null) return Results.BadRequest(new { error = readError });
+
+    // 不可寫入的檔案（混合換行等）直接擋在提案前；編碼不確定需人工確認。
+    if (file.Newline == "mixed")
+        return Results.BadRequest(new { error = file.WriteBlockReason });
+    if (!file.EncodingCertain && request.ConfirmedEncoding is not ("utf-8" or "big5"))
+        return Results.BadRequest(new
+        {
+            error = "編碼不確定，請先確認此檔案編碼（UTF-8 或 Big5）再下指令。",
+            NeedEncodingConfirm = true,
+        });
+
+    var (proposalJson, llmError) = await LlmService.CreateProposalsAsync(
+        file.Name, file.Content, request.Instruction.Trim());
+    if (proposalJson is null) return Results.BadRequest(new { error = llmError });
+
+    var (changes, note, validationError) = ProposalService.ValidateModelJson(proposalJson);
+    if (changes is null) return Results.BadRequest(new { error = validationError });
+
+    var located = changes
         .Select(change => ProposalService.Locate(file.Content, change))
         .ToList();
 
     var set = new ProposalSet
     {
         Id = Guid.NewGuid().ToString("N"),
-        FileName = file.Name,
+        RootId = request.RootId,
+        RelativePath = request.Path,
+        FullPath = fullPath,
         BaseHash = file.Hash,
         OriginalContent = file.Content,
+        ConfirmedEncoding = file.EncodingCertain ? null : request.ConfirmedEncoding,
         Changes = located,
     };
     proposalSets[set.Id] = set;
@@ -96,8 +317,8 @@ app.MapPost("/api/proposals/demo", (DemoProposalRequest request) =>
     return Results.Ok(new
     {
         ProposalSetId = set.Id,
-        // 前端據此決定是否跳「兩處以上」提醒。
-        ChangeCount = located.Count(c => c.Status == "ok"),
+        Note = note,
+        ChangeCount = located.Count(c => c.Status != "not-found"),
         Changes = located.Select(c => new
         {
             c.Change.Id,
@@ -109,11 +330,26 @@ app.MapPost("/api/proposals/demo", (DemoProposalRequest request) =>
             c.Change.TargetText,
             c.Change.NewText,
             c.Status,
+            // multiple 時候選位置與前後文片段，讓使用者選要改哪一處。
+            Candidates = c.Candidates.Select((idx, ordinal) => new
+            {
+                Ordinal = ordinal,
+                Snippet = CandidateSnippet(file.Content, idx, c.Change.TargetText.Length),
+            }),
         }),
     });
+
+    static string CandidateSnippet(string content, int index, int length)
+    {
+        var start = Math.Max(0, index - 30);
+        var end = Math.Min(content.Length, index + length + 30);
+        return (start > 0 ? "…" : "") +
+               content[start..end].Replace("\n", "⏎") +
+               (end < content.Length ? "…" : "");
+    }
 });
 
-// ---------- API：預覽（套用已接受變更後的 diff，不寫檔） ----------
+// ---------- API：預覽（回 diff＋previewHash，不寫檔） ----------
 app.MapPost("/api/preview", (PreviewRequest request) =>
 {
     if (!proposalSets.TryGetValue(request.ProposalSetId, out var set))
@@ -122,23 +358,38 @@ app.MapPost("/api/preview", (PreviewRequest request) =>
     var accepted = set.Changes
         .Where(c => request.AcceptedIds.Contains(c.Change.Id))
         .ToList();
+    var (resolved, resolveError) =
+        ProposalService.ResolveSelections(accepted, request.Selections);
+    if (resolved is null) return Results.BadRequest(new { error = resolveError });
 
-    var (ok, error, newContent) = ProposalService.Apply(set.OriginalContent, accepted);
-    if (!ok)
-        return Results.BadRequest(new { error });
+    var (ok, error, newContent) = ProposalService.Apply(set.OriginalContent, resolved);
+    if (!ok) return Results.BadRequest(new { error });
 
     return Results.Ok(new
     {
         Diff = DiffService.Diff(set.OriginalContent, newContent!),
         PreviewHtml = Markdown.ToHtml(newContent!, markdownPipeline),
+        PreviewHash = ComputePreviewHash(set, request.AcceptedIds, request.Selections),
     });
 });
 
-// ---------- API：套用並寫回（備份＋外部修改偵測＋保留編碼換行） ----------
-app.MapPost("/api/apply", (ApplyRequest request) =>
+// ---------- API：套用並寫回（驗 previewHash＋備份＋外部修改偵測） ----------
+app.MapPost("/api/apply", async (ApplyRequest request) =>
 {
     if (!proposalSets.TryGetValue(request.ProposalSetId, out var set))
         return Results.NotFound(new { error = "提案組不存在或已過期，請重新產生提案。" });
+
+    // P1-04：套用內容必須與預覽過的完全一致（HMAC 綁定），跳過預覽直接寫回會被拒。
+    var expected = ComputePreviewHash(set, request.AcceptedIds, request.Selections);
+    if (!CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(expected),
+            Encoding.UTF8.GetBytes(request.PreviewHash ?? "")))
+    {
+        return Results.BadRequest(new
+        {
+            error = "預覽綁定驗證失敗：請先預覽 diff，確認後再寫回（勾選變更後需重新預覽）。",
+        });
+    }
 
     var accepted = set.Changes
         .Where(c => request.AcceptedIds.Contains(c.Change.Id))
@@ -146,22 +397,19 @@ app.MapPost("/api/apply", (ApplyRequest request) =>
     if (accepted.Count == 0)
         return Results.BadRequest(new { error = "沒有接受任何變更，不寫入。" });
 
-    var (ok, error, newContent) = ProposalService.Apply(set.OriginalContent, accepted);
-    if (!ok)
-        return Results.BadRequest(new { error });
+    var (resolved, resolveError) =
+        ProposalService.ResolveSelections(accepted, request.Selections);
+    if (resolved is null) return Results.BadRequest(new { error = resolveError });
 
-    // Write 內部會比對 BaseHash：檔案若已被外部修改，回傳失敗不覆寫。
-    var (written, writeError, backupName, newHash) =
-        TextFileService.Write(set.FileName, newContent!, set.BaseHash);
+    var (ok, error, newContent) = ProposalService.Apply(set.OriginalContent, resolved);
+    if (!ok) return Results.BadRequest(new { error });
+
+    var (written, writeError, backupName, newHash) = await TextFileService.WriteAsync(
+        set.FullPath, newContent!, set.BaseHash, set.ConfirmedEncoding);
     if (!written)
-    {
-        // 409 Conflict：語意是「檔案狀態已變」，前端提示重新載入。
         return Results.Json(new { error = writeError }, statusCode: 409);
-    }
 
-    // 寫入成功後這組提案就失效了（原文基準已變），移除避免重複套用。
     proposalSets.TryRemove(set.Id, out _);
-
     return Results.Ok(new
     {
         AppliedCount = accepted.Count,
@@ -170,7 +418,11 @@ app.MapPost("/api/apply", (ApplyRequest request) =>
     });
 });
 
-// 啟動伺服器並等待請求（相當於 VB 的 Application.Run 訊息迴圈，
-// 程式會停在這裡直到 Ctrl+C）。
-Console.WriteLine($"KiteDocEditor 階段一 PoC 啟動：{urls}");
+Console.WriteLine($"KiteDocEditor 階段二啟動：{listenDescription}");
+Console.WriteLine(AuthService.PasswordIsSet
+    ? "存取密碼已設定。"
+    : "尚未設定存取密碼：第一次開啟網頁會引導設定。");
+Console.WriteLine(LlmService.HasApiKey
+    ? $"LLM share 金鑰已設定，模型：{SettingsStore.Current.LlmModel}"
+    : "尚未設定 LLM share 金鑰：請在網頁設定區填入，或設定環境變數 LLM_SHARE_API_KEY。");
 app.Run();

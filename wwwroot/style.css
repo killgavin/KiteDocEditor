@@ -10,8 +10,8 @@ body {
   background: #f6f8fa;
 }
 
-header, main, footer {
-  max-width: 900px;
+header, footer {
+  max-width: 1280px;
   margin: 0 auto;
   padding: 0 16px;
 }
@@ -146,3 +146,71 @@ dialog {
 }
 dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* ---- 階段二：登入、側欄瀏覽、候選選擇 ---- */
+.auth {
+  max-width: 420px;
+  margin: 12vh auto;
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 10px;
+  padding: 24px;
+}
+.auth label, .side-panel label { display: block; margin: 12px 0; }
+.auth input, .side-panel input, .side-panel select {
+  width: 100%;
+  font: inherit;
+  padding: 8px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  margin-top: 4px;
+}
+.auth button { width: 100%; margin-top: 8px; }
+
+.layout {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 16px;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 0 16px;
+  align-items: start;
+}
+@media (max-width: 800px) {
+  .layout { grid-template-columns: 1fr; }
+}
+.side-panel {
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin: 12px 0;
+}
+.side-panel h2 { font-size: 1rem; margin: 4px 0 8px; }
+.browse { list-style: none; padding: 0; margin: 8px 0; max-height: 40vh; overflow-y: auto; }
+.browse-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 6px 8px;
+  border-radius: 6px;
+  word-break: break-all;
+}
+.browse-item:hover { background: #f6f8fa; }
+.candidates { margin: 8px 0; }
+.candidate {
+  display: block;
+  font-family: Consolas, monospace;
+  font-size: 0.85rem;
+  background: #fff8c5;
+  border-radius: 4px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  word-break: break-word;
+}
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.doc { min-height: 200px; }
+main { min-width: 0; }

@@ -1,20 +1,26 @@
 // ============================================================
 // app.js：前端邏輯（原生 JavaScript，不用框架）
 // ------------------------------------------------------------
-// 流程：選檔載入 → 輸入指令送出 → 取得提案 →（兩處以上先跳提醒）
-//       → 逐處接受/拒絕 → 預覽 diff → 確認寫回 → 重新載入。
-// 階段一送出不接 AI，後端回傳寫死的示範提案。
+// 流程：登入（或首次設定密碼）→ 瀏覽 D/E 碟開啟檔案 → 輸入指令
+//       → AI 提案 →（兩處以上先跳提醒）→ 逐處接受/拒絕
+//       （重複目標選候選）→ 預覽 diff（取得 previewHash）
+//       → 確認寫回（勾選變更後必須重新預覽，後端 HMAC 驗證）
 // ============================================================
 
 "use strict";
 
-// 畫面狀態：目前檔案、目前提案組、每處提案的接受與否。
 const state = {
-  fileName: null,
+  rootId: null,
+  browsePath: "",        // 目前瀏覽的相對目錄
+  fileRootId: null,      // 目前開啟檔案的根目錄編號
+  filePath: null,        // 目前開啟檔案的相對路徑
   content: "",
+  encodingCertain: true,
   proposalSetId: null,
-  changes: [],          // 後端回傳的提案清單（含定位狀態）
-  accepted: new Set(),  // 已接受的提案 Id 集合
+  changes: [],
+  accepted: new Set(),
+  selections: {},        // multiple 提案的候選選擇 {changeId: ordinal}
+  previewHash: null,     // 預覽綁定值，勾選變更後失效
 };
 
 const $ = (id) => document.getElementById(id);
@@ -25,7 +31,6 @@ function setStatus(message, kind = "") {
   el.className = "status " + kind;
 }
 
-// HTML 跳脫：把文字安全地放進 innerHTML，避免文件內容被當成標籤。
 function escapeHtml(text) {
   return text
     .replaceAll("&", "&amp;")
@@ -34,56 +39,197 @@ function escapeHtml(text) {
     .replaceAll('"', "&quot;");
 }
 
-// 統一的 API 呼叫：失敗時把後端 error 訊息丟出來給呼叫端顯示。
+// 統一 API 呼叫；401 時切回登入畫面。
 async function api(path, options = {}) {
   const response = await fetch(path, {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && !path.startsWith("/api/auth/")) {
+    showAuth(false);
+    throw new Error("登入已過期，請重新登入。");
+  }
   if (!response.ok) {
     throw new Error(data.error || `請求失敗（HTTP ${response.status}）`);
   }
   return data;
 }
 
-// ---------- 載入檔案清單與文件 ----------
+// ---------- 登入 / 首次設定 ----------
 
-async function loadFileList() {
-  const { files } = await api("/api/files");
-  const select = $("fileSelect");
+let authMode = "login"; // "login" 或 "setup"
+
+function showAuth(needsSetup) {
+  authMode = needsSetup ? "setup" : "login";
+  $("authView").hidden = false;
+  $("appView").hidden = true;
+  $("authHint").textContent = needsSetup
+    ? "第一次使用：請設定工具自己的存取密碼（與 Windows 密碼無關，至少 8 字元）。"
+    : "請輸入存取密碼。";
+  $("authConfirmRow").hidden = !needsSetup;
+  $("authSubmit").textContent = needsSetup ? "設定密碼並登入" : "登入";
+  $("authError").textContent = "";
+}
+
+async function initAuth() {
+  const status = await api("/api/auth/status");
+  if (status.authenticated) {
+    await enterApp();
+  } else {
+    showAuth(!status.passwordSet);
+  }
+}
+
+$("authForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const password = $("authPassword").value;
+  try {
+    if (authMode === "setup") {
+      if (password !== $("authPassword2").value)
+        throw new Error("兩次輸入的密碼不一致。");
+      await api("/api/auth/setup", {
+        method: "POST",
+        body: JSON.stringify({ password }),
+      });
+    } else {
+      await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ password }),
+      });
+    }
+    $("authPassword").value = "";
+    $("authPassword2").value = "";
+    await enterApp();
+  } catch (err) {
+    $("authError").textContent = err.message;
+  }
+});
+
+$("logoutBtn").addEventListener("click", async () => {
+  await api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
+  showAuth(false);
+});
+
+async function enterApp() {
+  $("authView").hidden = true;
+  $("appView").hidden = false;
+  await loadRoots();
+  await loadRecent();
+  await loadSettings();
+}
+
+// ---------- 檔案瀏覽 ----------
+
+async function loadRoots() {
+  const { roots } = await api("/api/roots");
+  const select = $("rootSelect");
   select.innerHTML = "";
-  for (const name of files) {
+  for (const root of roots) {
     const option = document.createElement("option");
-    option.value = name;
-    option.textContent = name;
+    option.value = root.id;
+    option.textContent = root.name;
     select.appendChild(option);
   }
-  if (files.length > 0) {
-    select.value = state.fileName && files.includes(state.fileName)
-      ? state.fileName
-      : files[0];
-    await loadFile(select.value);
-  } else {
-    setStatus("sample/ 資料夾裡沒有文字檔。", "error");
+  if (roots.length > 0) {
+    state.rootId = roots[0].id;
+    select.value = state.rootId;
+    await browse("");
   }
 }
 
-async function loadFile(name) {
-  const file = await api(`/api/file?name=${encodeURIComponent(name)}`);
-  state.fileName = file.name;
-  state.content = file.content;
-  clearProposals();
-  $("docView").innerHTML = file.html;
-  renderSource();
-  $("fileMeta").textContent =
-    `編碼：${file.encodingName}　換行：${file.newline}　唯讀顯示，寫入需經提案確認`;
-  setStatus("");
+async function browse(path) {
+  try {
+    const data = await api(
+      `/api/browse?rootId=${encodeURIComponent(state.rootId)}&path=${encodeURIComponent(path)}`);
+    state.browsePath = path;
+    $("browsePath").textContent = path ? `/${path}` : "（根目錄）";
+    const list = $("browseList");
+    list.innerHTML = "";
+    if (data.entries.length === 0) {
+      list.innerHTML = "<li class='meta'>（沒有子資料夾或文字檔）</li>";
+    }
+    for (const entry of data.entries) {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "browse-item";
+      btn.textContent = entry.isDirectory
+        ? `📁 ${entry.name}`
+        : `📄 ${entry.name}`;
+      btn.addEventListener("click", () => {
+        if (entry.isDirectory) browse(entry.relativePath);
+        else loadFile(state.rootId, entry.relativePath);
+      });
+      li.appendChild(btn);
+      list.appendChild(li);
+    }
+  } catch (err) {
+    setStatus(err.message, "error");
+  }
 }
 
-// 原始碼模式：原文＋顏色標記（有提案時）。
-// 標記方式：delete 紅色刪除線、replace 黃底顯示新文字、
-//           add 在錨點後插入綠底新文字、typo 紫色虛線框。
+$("rootSelect").addEventListener("change", (e) => {
+  state.rootId = e.target.value;
+  browse("");
+});
+
+$("upBtn").addEventListener("click", () => {
+  if (!state.browsePath) return;
+  const parts = state.browsePath.split("/");
+  parts.pop();
+  browse(parts.join("/"));
+});
+
+async function loadRecent() {
+  const { recent } = await api("/api/recent");
+  const list = $("recentList");
+  list.innerHTML = "";
+  if (recent.length === 0) {
+    list.innerHTML = "<li class='meta'>（尚無）</li>";
+    return;
+  }
+  for (const item of recent) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "browse-item";
+    btn.textContent = item.name;
+    btn.title = item.relativePath;
+    btn.addEventListener("click", () => loadFile(item.rootId, item.relativePath));
+    li.appendChild(btn);
+    list.appendChild(li);
+  }
+}
+
+// ---------- 開啟檔案 ----------
+
+async function loadFile(rootId, path) {
+  try {
+    const file = await api(
+      `/api/file?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent(path)}`);
+    state.fileRootId = rootId;
+    state.filePath = path;
+    state.content = file.content;
+    state.encodingCertain = file.encodingCertain;
+    clearProposals();
+    $("currentFile").textContent = path;
+    $("docView").innerHTML = file.html;
+    renderSource();
+    $("fileMeta").textContent =
+      `編碼：${file.encodingName}${file.encodingCertain ? "" : "（不確定）"}` +
+      `　換行：${file.newline}　唯讀顯示，寫入需經提案確認` +
+      (file.writable ? "" : `　⚠ ${file.writeBlockReason}`);
+    $("encodingRow").hidden = file.encodingCertain;
+    setStatus("");
+    loadRecent().catch(() => {});
+  } catch (err) {
+    setStatus(err.message, "error");
+  }
+}
+
+// 原始碼模式顏色標記。位置以後端定位為準的概念在前端簡化為搜尋顯示；
+// multiple 提案依使用者選的候選序號標記。
 function renderSource() {
   const view = $("sourceView");
   if (state.changes.length === 0) {
@@ -91,12 +237,18 @@ function renderSource() {
     return;
   }
 
-  // 先找出每處提案在原文中的位置（前端用 targetText 搜尋，僅供顯示；
-  // 真正的定位驗證在後端，寫回也以後端為準）。
   const marks = [];
   for (const change of state.changes) {
-    if (change.status !== "ok") continue;
-    const index = state.content.indexOf(change.targetText);
+    if (change.status === "not-found") continue;
+    let index;
+    if (change.status === "multiple") {
+      const pick = state.selections[change.id];
+      if (pick === undefined) continue; // 還沒選候選就不標記
+      // 前端沒有候選的絕對位置，用第 pick 次出現來對應（僅供顯示）。
+      index = nthIndexOf(state.content, change.targetText, pick);
+    } else {
+      index = state.content.indexOf(change.targetText);
+    }
     if (index < 0) continue;
     marks.push({ change, index });
   }
@@ -105,7 +257,7 @@ function renderSource() {
   let html = "";
   let cursor = 0;
   for (const { change, index } of marks) {
-    if (index < cursor) continue; // 與前一處重疊就跳過顯示標記
+    if (index < cursor) continue;
     html += escapeHtml(state.content.slice(cursor, index));
     const rejected = !state.accepted.has(change.id);
     const cls = change.category === "typo" ? "typo" : change.type;
@@ -117,7 +269,6 @@ function renderSource() {
         ? escapeHtml(change.targetText)
         : `<mark class="delete">${escapeHtml(change.targetText)}</mark>`;
     } else {
-      // replace：拒絕時顯示原文，接受時黃底顯示新文字。
       html += rejected
         ? escapeHtml(change.targetText)
         : `<mark class="${cls}">${escapeHtml(change.newText)}</mark>`;
@@ -128,43 +279,157 @@ function renderSource() {
   view.innerHTML = html;
 }
 
+function nthIndexOf(text, needle, n) {
+  let from = 0;
+  for (let i = 0; i <= n; i++) {
+    const idx = text.indexOf(needle, from);
+    if (idx < 0) return -1;
+    if (i === n) return idx;
+    from = idx + 1;
+  }
+  return -1;
+}
+
+// ---------- AI 設定 ----------
+
+async function loadSettings() {
+  const settings = await api("/api/settings");
+  $("keyStatus").textContent = settings.hasApiKey
+    ? `金鑰已設定（${settings.baseUrl}）`
+    : "⚠ 尚未設定 LLM share 金鑰，下方填入後儲存。";
+  const select = $("modelSelect");
+  select.innerHTML = "";
+  const option = document.createElement("option");
+  option.value = settings.model;
+  option.textContent = settings.model;
+  select.appendChild(option);
+  select.value = settings.model;
+}
+
+$("refreshModelsBtn").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/models");
+    const select = $("modelSelect");
+    select.innerHTML = "";
+    for (const model of data.models) {
+      const option = document.createElement("option");
+      option.value = model;
+      option.textContent = model;
+      select.appendChild(option);
+    }
+    select.value = data.current;
+    setStatus(`模型清單已載入（${data.models.length} 個）。`, "ok");
+  } catch (err) {
+    setStatus(err.message, "error");
+  }
+});
+
+$("modelSelect").addEventListener("change", async (e) => {
+  try {
+    await api("/api/settings/model", {
+      method: "POST",
+      body: JSON.stringify({ model: e.target.value }),
+    });
+    setStatus(`模型已切換為 ${e.target.value}。`, "ok");
+  } catch (err) {
+    setStatus(err.message, "error");
+  }
+});
+
+$("saveKeyBtn").addEventListener("click", async () => {
+  try {
+    await api("/api/settings/apikey", {
+      method: "POST",
+      body: JSON.stringify({ apiKey: $("apiKeyInput").value }),
+    });
+    $("apiKeyInput").value = "";
+    await loadSettings();
+    setStatus("金鑰已儲存到本機設定。", "ok");
+  } catch (err) {
+    setStatus(err.message, "error");
+  }
+});
+
 // ---------- 提案流程 ----------
 
 function clearProposals() {
   state.proposalSetId = null;
   state.changes = [];
   state.accepted.clear();
+  state.selections = {};
+  state.previewHash = null;
   $("proposalPanel").hidden = true;
   $("diffPanel").hidden = true;
+  updateApplyButton();
+}
+
+function invalidatePreview() {
+  state.previewHash = null;
+  updateApplyButton();
+}
+
+function updateApplyButton() {
+  const btn = $("applyBtn");
+  btn.disabled = !state.previewHash;
+  btn.textContent = state.previewHash
+    ? "確認寫回檔案"
+    : "確認寫回檔案（先預覽）";
 }
 
 async function sendInstruction() {
-  if (!state.fileName) return;
+  if (!state.filePath) {
+    setStatus("請先從左側瀏覽開啟一個檔案。", "error");
+    return;
+  }
+  const instruction = $("instruction").value.trim();
+  if (!instruction) {
+    setStatus("請輸入修改指令。", "error");
+    return;
+  }
+  setStatus("AI 產生提案中…");
+  $("sendBtn").disabled = true;
   try {
-    const data = await api("/api/proposals/demo", {
+    const data = await api("/api/proposals", {
       method: "POST",
-      body: JSON.stringify({ fileName: state.fileName }),
+      body: JSON.stringify({
+        rootId: state.fileRootId,
+        path: state.filePath,
+        instruction,
+        confirmedEncoding: state.encodingCertain
+          ? null
+          : $("encodingSelect").value,
+      }),
     });
     state.proposalSetId = data.proposalSetId;
     state.changes = data.changes;
-    // 預設全部接受，使用者再逐處拒絕；定位失敗的不能接受。
+    state.selections = {};
+    state.previewHash = null;
     state.accepted = new Set(
-      data.changes.filter((c) => c.status === "ok").map((c) => c.id));
+      data.changes.filter((c) => c.status !== "not-found").map((c) => c.id));
+    $("proposalNote").textContent = data.note ? `AI 說明：${data.note}` : "";
 
+    if (data.changes.length === 0) {
+      clearProposals();
+      setStatus(data.note || "AI 沒有提出任何變更。", "ok");
+      return;
+    }
+    setStatus("");
     if (data.changeCount >= 2) {
-      // 兩處以上：先跳提醒，列出指定變更與連帶影響，確認後才顯示提案面板。
       showMultiDialog(data);
     } else {
       showProposalPanel();
     }
     renderSource();
+    updateApplyButton();
   } catch (err) {
     setStatus(err.message, "error");
+  } finally {
+    $("sendBtn").disabled = false;
   }
 }
 
 function showMultiDialog(data) {
-  const ok = data.changes.filter((c) => c.status === "ok");
+  const ok = data.changes.filter((c) => c.status !== "not-found");
   $("multiSummary").textContent =
     `這次指令共牽動 ${ok.length} 處變更，其中連帶影響 ` +
     `${ok.filter((c) => c.isCollateral).length} 處。`;
@@ -207,12 +472,12 @@ function renderChangeList() {
       ? ""
       : change.status === "not-found"
         ? "（定位失敗：找不到目標原文，無法套用）"
-        : "（定位失敗：目標原文出現多次，無法確定）";
+        : "（目標原文出現多次，請選擇要改哪一處）";
 
     li.innerHTML = `
       <label>
         <input type="checkbox" ${isAccepted ? "checked" : ""}
-               ${change.status !== "ok" ? "disabled" : ""}>
+               ${change.status === "not-found" ? "disabled" : ""}>
         <strong>${escapeHtml(change.title)}</strong>
       </label>
       <span class="tag">${typeLabel[change.type] || change.type}</span>
@@ -221,10 +486,35 @@ function renderChangeList() {
       <div class="reason">${escapeHtml(change.reason)}${statusNote}</div>
       <div class="snippet">${escapeHtml(snippet(change))}</div>`;
 
-    li.querySelector("input").addEventListener("change", (event) => {
+    // multiple：候選位置單選清單（P1-04 使用者選擇，伺服器不猜）。
+    if (change.status === "multiple") {
+      const box = document.createElement("div");
+      box.className = "candidates";
+      change.candidates.forEach((candidate) => {
+        const label = document.createElement("label");
+        label.className = "candidate";
+        const radio = document.createElement("input");
+        radio.type = "radio";
+        radio.name = `candidate-${change.id}`;
+        radio.checked = state.selections[change.id] === candidate.ordinal;
+        radio.addEventListener("change", () => {
+          state.selections[change.id] = candidate.ordinal;
+          invalidatePreview();
+          renderSource();
+        });
+        label.appendChild(radio);
+        label.appendChild(document.createTextNode(
+          ` 第 ${candidate.ordinal + 1} 處：${candidate.snippet}`));
+        box.appendChild(label);
+      });
+      li.appendChild(box);
+    }
+
+    li.querySelector("input[type=checkbox]").addEventListener("change", (event) => {
       if (event.target.checked) state.accepted.add(change.id);
       else state.accepted.delete(change.id);
       li.classList.toggle("rejected", !event.target.checked);
+      invalidatePreview();
       renderSource();
       updateSummary();
     });
@@ -251,6 +541,7 @@ async function previewDiff() {
       body: JSON.stringify({
         proposalSetId: state.proposalSetId,
         acceptedIds: [...state.accepted],
+        selections: state.selections,
       }),
     });
     const prefix = { add: "+ ", delete: "- ", context: "  " };
@@ -259,6 +550,9 @@ async function previewDiff() {
         `<span class="line ${line.type}">${prefix[line.type]}${escapeHtml(line.text)}</span>`)
       .join("");
     $("diffPanel").hidden = false;
+    state.previewHash = data.previewHash;
+    updateApplyButton();
+    setStatus("預覽完成，確認 diff 無誤後可寫回。", "ok");
   } catch (err) {
     setStatus(err.message, "error");
   }
@@ -269,28 +563,32 @@ async function applyChanges() {
     setStatus("沒有接受任何變更，不寫入。", "error");
     return;
   }
+  if (!state.previewHash) {
+    setStatus("請先預覽 diff，確認後再寫回。", "error");
+    return;
+  }
   try {
     const data = await api("/api/apply", {
       method: "POST",
       body: JSON.stringify({
         proposalSetId: state.proposalSetId,
         acceptedIds: [...state.accepted],
+        selections: state.selections,
+        previewHash: state.previewHash,
       }),
     });
-    // 先重新載入文件，再顯示成功訊息（loadFile 會清掉 status，順序反了訊息會消失）。
-    await loadFile(state.fileName);
+    const rootId = state.fileRootId;
+    const path = state.filePath;
+    await loadFile(rootId, path);
     setStatus(
-      `已寫回 ${data.appliedCount} 處變更，備份：backups/${data.backupName}`, "ok");
+      `已寫回 ${data.appliedCount} 處變更，備份：${data.backupName}`, "ok");
   } catch (err) {
-    // 包含外部修改被拒絕（409）的情況：提示後重新載入看最新內容。
     setStatus(err.message, "error");
   }
 }
 
 // ---------- 事件綁定 ----------
 
-$("fileSelect").addEventListener("change", (e) => loadFile(e.target.value));
-$("reloadBtn").addEventListener("click", () => loadFileList());
 $("sendBtn").addEventListener("click", sendInstruction);
 $("previewBtn").addEventListener("click", previewDiff);
 $("applyBtn").addEventListener("click", applyChanges);
@@ -303,6 +601,7 @@ $("rejectTyposBtn").addEventListener("click", () => {
   for (const change of state.changes) {
     if (change.category === "typo") state.accepted.delete(change.id);
   }
+  invalidatePreview();
   renderChangeList();
   renderSource();
 });
@@ -326,4 +625,4 @@ function setMode(mode) {
   $("modeSourceBtn").classList.toggle("active", mode === "source");
 }
 
-loadFileList().catch((err) => setStatus(err.message, "error"));
+initAuth().catch((err) => setStatus(err.message, "error"));
