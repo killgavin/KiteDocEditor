@@ -14,6 +14,9 @@
 //       面板位置與左側欄狀態記 localStorage。
 // 自動換行：閱讀/原始碼兩模式各自記住（localStorage 分開存），
 // 工具列勾選框顯示目前模式的狀態；編輯區跟隨原始碼設定。
+// 閱讀模式摺疊段落：點標題或左側箭頭摺疊該標題底下內容
+// （到下一個同級或更高級標題為止），巢狀標題各自摺疊；
+// 摺疊狀態不跨檔案記住，同檔案切換模式/重新載入盡量保留。
 // 原始碼模式可直接編輯全文：儲存走與 AI 寫回相同的安全路徑
 // （備份/外部修改偵測/編碼與換行保留）；AI 提案待確認時不可編輯，
 // 未儲存修改切換檔案/模式/登出會跳確認提醒。
@@ -104,6 +107,121 @@ $("wrapToggle").addEventListener("change", (event) => {
   localStorage.setItem(WRAP_KEYS[state.mode],
     event.target.checked ? "1" : "0");
   applyWrapState();
+});
+
+// ---------- 閱讀模式摺疊段落 ----------
+// 渲染後把每個標題底下的內容（到下一個同級或更高級標題為止）
+// 包進 .fold-body，標題左側加箭頭；點標題或箭頭切換摺疊。
+// 巢狀標題在父層 body 內再遞迴處理，各自摺疊、互不影響：
+// 父摺疊時整段隱藏，展開後子維持原摺疊狀態（只是 hidden 切換）。
+// 只處理文件最上層的標題；引用/清單裡的標題不摺疊。
+// 沒有標題（或標題底下沒內容）就不加控制，版面不變。
+
+let foldHeadingCount = 0;
+
+function headingLevel(el) {
+  return /^H[1-6]$/.test(el.tagName) ? Number(el.tagName[1]) : 0;
+}
+
+// 摺疊中標題的識別鍵（層級＋文字＋同名序號），同檔案重新載入時還原用。
+function captureFoldedKeys() {
+  const keys = new Set();
+  for (const h of $("docView").querySelectorAll(".fold-heading.folded"))
+    keys.add(h.dataset.foldKey);
+  return keys;
+}
+
+function setFolded(heading, folded) {
+  const body = heading.nextElementSibling;
+  if (!body || !body.classList.contains("fold-body")) return;
+  heading.classList.toggle("folded", folded);
+  body.hidden = folded;
+  const btn = heading.querySelector(".fold-toggle");
+  btn.textContent = folded ? "▸" : "▾";
+  btn.setAttribute("aria-expanded", String(!folded));
+  heading.querySelector(".fold-hint").hidden = !folded;
+}
+
+function setupFoldSections(restoreKeys = new Set()) {
+  const keyCounts = new Map();
+
+  const decorate = (heading, body) => {
+    const text = heading.textContent.trim();
+    const base = `${headingLevel(heading)}:${text}`;
+    const occurrence = (keyCounts.get(base) || 0) + 1;
+    keyCounts.set(base, occurrence);
+    heading.dataset.foldKey = `${base}#${occurrence}`;
+    heading.classList.add("fold-heading");
+    heading.title = "點此摺疊/展開這一段";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "fold-toggle";
+    btn.textContent = "▾";
+    btn.setAttribute("aria-expanded", "true");
+    btn.setAttribute("aria-label", `摺疊/展開「${text}」`);
+    heading.prepend(btn);
+
+    // 摺疊時在標題後提示藏了多少內容，展開時隱藏。
+    const chars = body.textContent.replace(/\s+/g, "").length;
+    const hint = document.createElement("span");
+    hint.className = "fold-hint";
+    hint.textContent = ` …（已摺疊，約 ${chars} 字）`;
+    hint.hidden = true;
+    heading.append(hint);
+
+    heading.addEventListener("click", (event) => {
+      if (event.target.closest("a")) return; // 標題內的連結照常點
+      setFolded(heading, !heading.classList.contains("folded"));
+    });
+    if (restoreKeys.has(heading.dataset.foldKey)) setFolded(heading, true);
+  };
+
+  const process = (container) => {
+    let node = container.firstElementChild;
+    while (node) {
+      const level = headingLevel(node);
+      if (!level) { node = node.nextElementSibling; continue; }
+      // 收集此標題底下的兄弟元素，直到同級或更高級標題。
+      const moved = [];
+      let sib = node.nextElementSibling;
+      while (sib && !(headingLevel(sib) && headingLevel(sib) <= level)) {
+        moved.push(sib);
+        sib = sib.nextElementSibling;
+      }
+      const hasContent = moved.some((n) =>
+        n.textContent.trim() !== "" || n.querySelector("img, table, pre, hr"));
+      if (!hasContent) { node = sib; continue; } // 空段落不加摺疊控制
+      const body = document.createElement("div");
+      body.className = "fold-body";
+      node.after(body);
+      for (const n of moved) body.appendChild(n);
+      decorate(node, body);
+      process(body); // 巢狀標題各自摺疊
+      node = sib;
+    }
+  };
+
+  process($("docView"));
+  foldHeadingCount =
+    $("docView").querySelectorAll(".fold-heading").length;
+  updateFoldButtons();
+}
+
+// 全部摺疊/展開只在閱讀模式且文件有可摺疊標題時顯示。
+function updateFoldButtons() {
+  const show = state.mode === "render" && foldHeadingCount > 0;
+  $("foldAllBtn").hidden = !show;
+  $("expandAllBtn").hidden = !show;
+}
+
+$("foldAllBtn").addEventListener("click", () => {
+  for (const h of $("docView").querySelectorAll(".fold-heading"))
+    setFolded(h, true);
+});
+$("expandAllBtn").addEventListener("click", () => {
+  for (const h of $("docView").querySelectorAll(".fold-heading"))
+    setFolded(h, false);
 });
 
 function setStatus(message, kind = "") {
@@ -311,7 +429,11 @@ async function loadFile(rootId, path) {
     state.encodingConfirmed = file.encodingCertain;
     clearProposals();
     $("currentFile").textContent = path;
+    // 摺疊狀態不跨檔案記住；同檔案重新載入（寫回/儲存後）還原摺疊。
+    // 切換閱讀/原始碼不重建 docView，摺疊自然保留。
+    const restoreFoldKeys = sameFile ? captureFoldedKeys() : new Set();
     $("docView").innerHTML = file.html;
+    setupFoldSections(restoreFoldKeys);
     renderSource();
     $("docView").scrollTop = keepDocScroll;
     $("sourceView").scrollTop = keepSourceScroll;
@@ -958,6 +1080,7 @@ function setMode(mode) {
   $("modeRenderBtn").classList.toggle("active", mode === "render");
   $("modeSourceBtn").classList.toggle("active", mode === "source");
   applyWrapState(); // 勾選框改顯示這個模式記住的換行狀態
+  updateFoldButtons(); // 全部摺疊/展開只在閱讀模式顯示
   updateEditButton();
 }
 

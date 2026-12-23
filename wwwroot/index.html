@@ -47,6 +47,12 @@
         <label class="wrap-toggle" title="長行是否自動折行顯示（兩種模式各自記住）">
           <input id="wrapToggle" type="checkbox" checked>自動換行
         </label>
+        <!-- 閱讀模式摺疊段落：點標題或箭頭摺疊該段；
+             全部摺疊/展開只在閱讀模式且文件有標題時顯示。 -->
+        <button id="foldAllBtn" type="button" hidden
+                title="摺疊閱讀模式所有標題段落">全部摺疊</button>
+        <button id="expandAllBtn" type="button" hidden
+                title="展開閱讀模式所有標題段落">全部展開</button>
         <!-- 原始碼模式直接編輯：編輯鈕只在原始碼模式顯示；
              編輯中改顯示儲存/取消。AI 提案待確認時編輯鈕停用。 -->
         <button id="editBtn" type="button" hidden>編輯</button>

@@ -123,6 +123,37 @@ button.mode.active { background: #0969da; border-color: #0969da; color: #fff; }
 #docView.nowrap pre code { white-space: pre; word-break: normal; }
 #docView.nowrap th,
 #docView.nowrap td { white-space: nowrap; }
+
+/* 閱讀模式摺疊段落：標題左側箭頭（▾/▸），點標題或箭頭切換。
+   箭頭絕對定位在標題左側預留的 padding 內，不擠壓標題文字；
+   觸控區 32px，手機放大到 36px（見下方 media query）。 */
+#docView .fold-heading {
+  position: relative;
+  padding-left: 1.4em;
+  cursor: pointer;
+}
+#docView .fold-toggle {
+  position: absolute;
+  left: -4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #57606a;
+  font-size: 0.8em;
+  line-height: 1;
+  cursor: pointer;
+}
+#docView .fold-toggle:hover { color: #0969da; }
+/* 摺疊提示：標題後小字顯示藏了約多少字。 */
+#docView .fold-hint {
+  color: #57606a;
+  font-size: 0.75em;
+  font-weight: normal;
+}
 /* 原始碼直接編輯區：與檢視同一塊文件區大小、自己捲動；
    寬度不超出容器（手機不溢出），不可拉邊緣改大小破壞版面。 */
 .doc.source-editor {
@@ -442,6 +473,9 @@ main {
 
   /* 文件內文維持可讀大小，只收內距。 */
   .doc { padding: 12px 14px; margin-top: 8px; font-size: 15px; }
+  /* 摺疊箭頭手機觸控區放大，標題左側預留同步加寬、不溢出。 */
+  #docView .fold-heading { padding-left: 1.7em; }
+  #docView .fold-toggle { width: 36px; height: 36px; left: -6px; }
   .doc.source, .doc.source-editor { font-size: 14px; }
   .status { font-size: 0.85rem; margin: 4px 0; min-height: 1.4em; }
 
