@@ -12,6 +12,8 @@
 //       不捲動，提案出現時也不自動切換閱讀/原始碼模式，
 //       只有按「跳到變更處」才切原始碼模式並捲到標記。
 //       面板位置與左側欄狀態記 localStorage。
+// 自動換行：閱讀/原始碼兩模式各自記住（localStorage 分開存），
+// 工具列勾選框顯示目前模式的狀態；編輯區跟隨原始碼設定。
 // 原始碼模式可直接編輯全文：儲存走與 AI 寫回相同的安全路徑
 // （備份/外部修改偵測/編碼與換行保留）；AI 提案待確認時不可編輯，
 // 未儲存修改切換檔案/模式/登出會跳確認提醒。
@@ -32,6 +34,7 @@ const state = {
   encodingCertain: true,
   encodingConfirmed: true, // 編碼不確定時，使用者動過確認選單才算確認
   mode: "render",        // "render" 閱讀 / "source" 原始碼
+  wrap: { render: true, source: true }, // 自動換行，兩模式各自記住
   editing: false,        // 原始碼直接編輯中
   proposalSetId: null,
   changes: [],
@@ -54,6 +57,7 @@ function loadLayoutState() {
     ? storedSidebar === "1"
     : window.matchMedia("(max-width: 800px)").matches;
   applySidebarHidden(sidebarHidden);
+  loadWrapState();
 }
 
 function applySidebarHidden(hidden) {
@@ -65,6 +69,41 @@ $("sidebarToggleBtn").addEventListener("click", () => {
   const hidden = !$("appView").classList.contains("sidebar-hidden");
   applySidebarHidden(hidden);
   localStorage.setItem("kiteDocEditor.sidebarHidden", hidden ? "1" : "0");
+});
+
+// ---------- 自動換行：閱讀/原始碼各自記住 ----------
+// 預設兩模式都開啟（維持原本折行顯示）。原始碼關閉時長行不折、
+// 水平捲動，編輯區 textarea 跟著原始碼設定（wrap 屬性 on/off）；
+// 閱讀模式主要影響 code 區塊與表格（CSS class 切換，見 style.css）。
+const WRAP_KEYS = {
+  render: "kiteDocEditor.wrapRender",
+  source: "kiteDocEditor.wrapSource",
+};
+
+function loadWrapState() {
+  for (const mode of ["render", "source"]) {
+    const stored = localStorage.getItem(WRAP_KEYS[mode]);
+    state.wrap[mode] = stored === null ? true : stored === "1";
+  }
+  applyWrapState();
+}
+
+// 把目前兩模式的換行設定套到畫面，勾選框顯示目前模式的狀態。
+function applyWrapState() {
+  $("docView").classList.toggle("wrap-on", state.wrap.render);
+  $("docView").classList.toggle("nowrap", !state.wrap.render);
+  $("sourceView").classList.toggle("nowrap", !state.wrap.source);
+  const editor = $("sourceEditor");
+  editor.classList.toggle("nowrap", !state.wrap.source);
+  editor.wrap = state.wrap.source ? "soft" : "off";
+  $("wrapToggle").checked = state.wrap[state.mode];
+}
+
+$("wrapToggle").addEventListener("change", (event) => {
+  state.wrap[state.mode] = event.target.checked;
+  localStorage.setItem(WRAP_KEYS[state.mode],
+    event.target.checked ? "1" : "0");
+  applyWrapState();
 });
 
 function setStatus(message, kind = "") {
@@ -676,9 +715,14 @@ function jumpToChange(changeId) {
     return;
   }
   // 錨點放到文件區約三分之一高，上下文都看得到。
-  const top = anchor.getBoundingClientRect().top
-    - view.getBoundingClientRect().top + view.scrollTop;
+  const anchorRect = anchor.getBoundingClientRect();
+  const viewRect = view.getBoundingClientRect();
+  const top = anchorRect.top - viewRect.top + view.scrollTop;
   view.scrollTop = Math.max(0, top - view.clientHeight / 3);
+  // 關閉自動換行時錨點可能在水平捲動範圍外，一併捲過去看得到標記。
+  const left = anchorRect.left - viewRect.left + view.scrollLeft;
+  if (left < view.scrollLeft || left > view.scrollLeft + view.clientWidth - 80)
+    view.scrollLeft = Math.max(0, left - 40);
   anchor.classList.add("flash");
   setTimeout(() => anchor.classList.remove("flash"), 1500);
 }
@@ -913,6 +957,7 @@ function setMode(mode) {
   $("sourceEditor").hidden = !state.editing;
   $("modeRenderBtn").classList.toggle("active", mode === "render");
   $("modeSourceBtn").classList.toggle("active", mode === "source");
+  applyWrapState(); // 勾選框改顯示這個模式記住的換行狀態
   updateEditButton();
 }
 

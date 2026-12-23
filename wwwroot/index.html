@@ -42,6 +42,11 @@
         <span class="spacer"></span>
         <button id="modeRenderBtn" type="button" class="mode active">閱讀模式</button>
         <button id="modeSourceBtn" type="button" class="mode">原始碼模式</button>
+        <!-- 自動換行：閱讀/原始碼兩模式各自記住（localStorage 分開存），
+             切換模式時勾選框顯示該模式的狀態。編輯區跟隨原始碼設定。 -->
+        <label class="wrap-toggle" title="長行是否自動折行顯示（兩種模式各自記住）">
+          <input id="wrapToggle" type="checkbox" checked>自動換行
+        </label>
         <!-- 原始碼模式直接編輯：編輯鈕只在原始碼模式顯示；
              編輯中改顯示儲存/取消。AI 提案待確認時編輯鈕停用。 -->
         <button id="editBtn" type="button" hidden>編輯</button>

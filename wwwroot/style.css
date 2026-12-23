@@ -65,6 +65,18 @@ button {
 button.primary { background: #1f883d; border-color: #1f883d; color: #fff; }
 button.mode.active { background: #0969da; border-color: #0969da; color: #fff; }
 
+/* 自動換行勾選：與工具列按鈕同列，緊湊不佔高（手機亦然）。 */
+.wrap-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.9rem;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.wrap-toggle input { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+
 /* 文件區：佔 main 剩餘高度並自己捲動；提案浮動面板蓋在上面，
    文件區高度與捲動位置完全不變。 */
 .doc {
@@ -84,6 +96,33 @@ button.mode.active { background: #0969da; border-color: #0969da; color: #fff; }
   font-family: Consolas, "Noto Sans Mono CJK TC", monospace;
   font-size: 0.9rem;
 }
+/* 原始碼關閉自動換行：長行不折，文件區出現水平捲軸。
+   顏色標記錨點照常存在，跳到變更處會同時捲水平位置。 */
+.doc.source.nowrap {
+  white-space: pre;
+  word-break: normal;
+  overflow-x: auto;
+}
+
+/* 閱讀模式自動換行：段落本來就依寬度排，主要影響 code 區塊與表格。
+   開啟（wrap-on）：code 折行、表格儲存格可斷字；
+   關閉（nowrap）：code 不折行水平捲動、表格不折行整表水平捲。 */
+#docView pre { overflow-x: auto; max-width: 100%; }
+#docView table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+  border-collapse: collapse;
+}
+#docView.wrap-on pre,
+#docView.wrap-on pre code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+#docView.nowrap pre,
+#docView.nowrap pre code { white-space: pre; word-break: normal; }
+#docView.nowrap th,
+#docView.nowrap td { white-space: nowrap; }
 /* 原始碼直接編輯區：與檢視同一塊文件區大小、自己捲動；
    寬度不超出容器（手機不溢出），不可拉邊緣改大小破壞版面。 */
 .doc.source-editor {
@@ -100,6 +139,12 @@ button.mode.active { background: #0969da; border-color: #0969da; color: #fff; }
 .doc.source-editor:focus {
   outline: 2px solid #0969da;
   outline-offset: -2px;
+}
+/* 編輯區跟隨原始碼模式的換行設定（app.js 同步 textarea wrap 屬性）。 */
+.doc.source-editor.nowrap {
+  white-space: pre;
+  word-break: normal;
+  overflow-x: auto;
 }
 
 /* 原始碼模式的顏色標記 */
@@ -362,6 +407,7 @@ main {
     min-height: 34px;
   }
   .toolbar .spacer { display: none; }
+  .wrap-toggle { font-size: 0.85rem; min-height: 34px; }
   #currentFile {
     order: 10;
     flex: 1 1 100%;
