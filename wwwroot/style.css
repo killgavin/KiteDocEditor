@@ -300,16 +300,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 #appView.sidebar-hidden #sidebar { display: none; }
 #sidebar { min-height: 0; overflow-y: auto; padding-right: 2px; }
 
-@media (max-width: 800px) {
-  /* 手機：上下排列；側欄開啟時佔上半部自己捲，文件區在下。
-     浮動面板最高約 50vh、寬度留邊。側欄預設收起（app.js 處理）。 */
-  .layout { display: flex; flex-direction: column; gap: 0; }
-  #sidebar { flex: none; max-height: 45%; }
-  main { flex: 1 1 auto; }
-  .floating-panel { width: calc(100vw - 16px); max-height: 50vh; }
-  .browse { max-height: 25vh; }
-  header h1 { font-size: 1.1rem; margin: 10px 0 6px; }
-}
+/* 手機版面（max-width 800px）集中在檔尾，確保覆寫上方桌面規則。 */
 .side-panel {
   background: #fff;
   border: 1px solid #d0d7de;
@@ -349,4 +340,80 @@ main {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+/* ---- 手機版面（≤800px）：標題列緊湊、字體適度縮小、文件區優先 ----
+   Gavin 2026-12-24 手機實測：按鈕與路徑太大佔高、側欄打開文件區太小。
+   原則：介面字體可縮小，文件內文維持可讀（15px），送出鈕維持好按。 */
+@media (max-width: 800px) {
+  body { font-size: 15px; line-height: 1.55; }
+  header, footer, .layout { padding-left: 10px; padding-right: 10px; }
+
+  /* 標題列：標題與徽章縮小，整列壓低。 */
+  header h1 { font-size: 1rem; margin: 8px 0 4px; }
+  .badge { font-size: 0.68rem; padding: 1px 6px; }
+
+  /* 工具列按鈕縮小，檔案欄/閱讀/原始碼/登出盡量同一列；
+     路徑移到按鈕列下方獨佔一列，小字任意斷行、最多約兩行。 */
+  .toolbar { gap: 6px; }
+  .toolbar button {
+    font-size: 0.85rem;
+    padding: 5px 9px;
+    min-height: 34px;
+  }
+  .toolbar .spacer { display: none; }
+  #currentFile {
+    order: 10;
+    flex: 1 1 100%;
+    font-size: 12.5px;
+    line-height: 1.35;
+    word-break: break-all;
+  }
+
+  /* 編碼/換行資訊一行小字；提示文字手機隱藏，太長省略。 */
+  #fileMeta {
+    font-size: 12px;
+    margin: 4px 0 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .meta-hint { display: none; }
+  #encodingRow { font-size: 12.5px; margin: 4px 0 0; }
+
+  /* 上下排列；側欄開啟時上限壓到 36dvh 自己捲，
+     文件區保留較大比例（側欄預設收起，app.js 處理）。 */
+  .layout { display: flex; flex-direction: column; gap: 0; }
+  #sidebar { flex: none; max-height: 36dvh; }
+  main { flex: 1 1 auto; }
+  .side-panel { padding: 10px 12px; margin: 8px 0; }
+  .side-panel h2 { font-size: 0.95rem; margin: 2px 0 6px; }
+  .side-panel label { margin: 8px 0; font-size: 0.9rem; }
+  .side-panel input, .side-panel select { padding: 6px 8px; }
+  .browse { max-height: 18dvh; margin: 6px 0; }
+  .browse-item { padding: 5px 8px; font-size: 0.9rem; }
+  #browsePath { font-size: 12.5px; word-break: break-all; }
+
+  /* 文件內文維持可讀大小，只收內距。 */
+  .doc { padding: 12px 14px; margin-top: 8px; font-size: 15px; }
+  .doc.source, .doc.source-editor { font-size: 14px; }
+  .status { font-size: 0.85rem; margin: 4px 0; min-height: 1.4em; }
+
+  /* 浮動提案面板：寬度留邊、最高約半屏，按鈕同步縮小。 */
+  .floating-panel { width: calc(100vw - 16px); max-height: 52dvh; }
+  .floating-header { padding: 6px 10px; }
+  .floating-header h2 { font-size: 0.95rem; }
+  .floating-body { padding: 6px 10px 10px; }
+  .panel-actions button, #panelCollapseBtn {
+    font-size: 0.85rem;
+    padding: 5px 9px;
+  }
+  #changeList li { padding: 8px 10px; }
+
+  /* 輸入框與送出鈕：送出鈕維持好按的大小。 */
+  footer { padding-top: 6px; padding-bottom: 10px; }
+  .input-box textarea { font-size: 15px; padding: 7px 8px; }
+  #sendBtn { font-size: 0.95rem; padding: 6px 16px; min-width: 64px; }
+
+  dialog { font-size: 0.92rem; }
 }

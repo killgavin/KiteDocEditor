@@ -276,10 +276,16 @@ async function loadFile(rootId, path) {
     renderSource();
     $("docView").scrollTop = keepDocScroll;
     $("sourceView").scrollTop = keepSourceScroll;
-    $("fileMeta").textContent =
+    // 提示文字包成 span，手機版面太窄時由 CSS 隱藏，只留編碼/換行資訊。
+    const meta = $("fileMeta");
+    meta.textContent =
       `編碼：${file.encodingName}${file.encodingCertain ? "" : "（不確定）"}` +
-      `　換行：${file.newline}　閱讀唯讀，原始碼模式可直接編輯` +
-      (file.writable ? "" : `　⚠ ${file.writeBlockReason}`);
+      `　換行：${file.newline}`;
+    const hint = document.createElement("span");
+    hint.className = "meta-hint";
+    hint.textContent = "　閱讀唯讀，原始碼模式可直接編輯";
+    meta.append(hint);
+    if (!file.writable) meta.append(`　⚠ ${file.writeBlockReason}`);
     $("encodingRow").hidden = file.encodingCertain;
     updateEditButton();
     setStatus("");
