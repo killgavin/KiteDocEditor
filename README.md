@@ -117,7 +117,7 @@ D:\、E:\ 文字檔（設定 AllowedRoots）＋ backups/（備份）
 | `BackupDir` | 備份資料夾（相對路徑以程式目錄為基準） |
 | `PasswordHash` | 存取密碼雜湊，首次開啟網頁設定時自動寫入，勿手改 |
 | `LlmBaseUrl` | LLM share 位址，預設 `https://llm-share.duotify.com/v1` |
-| `LlmModel` | 目前模型，預設 `deepseek-v4.1-flash`，也可在網頁切換 |
+| `LlmModel` | 目前模型，預設 `nemotron-3-super`（NVIDIA，非紅供應鏈候選，價格低），也可在網頁切換 |
 | `LlmApiKey` | 金鑰（可選；建議改用環境變數 `LLM_SHARE_API_KEY`） |
 | `CertPath` / `CertPassword` | HTTPS 憑證 .pfx 路徑與密碼，設定後對內網開放 HTTPS |
 | `HttpsPort` | HTTPS 連接埠，預設 5443 |

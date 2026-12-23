@@ -3,7 +3,7 @@
   "BackupDir": "backups",
   "PasswordHash": null,
   "LlmBaseUrl": "https://llm-share.duotify.com/v1",
-  "LlmModel": "deepseek-v4.1-flash",
+  "LlmModel": "nemotron-3-super",
   "LlmApiKey": null,
   "CertPath": null,
   "CertPassword": null,

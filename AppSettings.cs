@@ -30,7 +30,7 @@ public sealed class AppSettings
     public string LlmBaseUrl { get; set; } = "https://llm-share.duotify.com/v1";
 
     /// <summary>目前選用的模型。</summary>
-    public string LlmModel { get; set; } = "deepseek-v4.1-flash";
+    public string LlmModel { get; set; } = "nemotron-3-super";
 
     /// <summary>
     /// LLM 金鑰（可選）。建議改用環境變數 LLM_SHARE_API_KEY；
