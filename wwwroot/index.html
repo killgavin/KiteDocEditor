@@ -2,9 +2,9 @@
 <!--
   index.html：主畫面結構。原生 HTML/CSS/JS，不用框架。
   版面：登入/首次設定 → 左側檔案瀏覽（根目錄/子目錄/最近開啟）＋設定區，
-        右側文件唯讀顯示＋提案/diff 面板，下方小輸入框。
-  固定分區版面：整頁不捲動，文件區與提案面板各自內部捲動，
-  長文件送出後提案直接出現在下半部，不必捲到文件尾巴。
+        右側文件唯讀顯示，下方小輸入框。
+  提案/diff 是可拖移的浮動面板，蓋在本文上；本文不縮小、不捲動，
+  捲到哪就停在哪。面板標題列可拖、右上角可收合，位置記 localStorage。
   左側欄整體可隱藏/開啟（狀態記在 localStorage），區塊不做獨立收合。
   手機寬度時改為上下排列，側欄預設收起。
 -->
@@ -114,28 +114,41 @@
         <section id="docView" class="doc"></section>
         <pre id="sourceView" class="doc source" hidden></pre>
 
-        <section id="proposalPanel" hidden>
-          <h2>變更提案 <span id="proposalSummary" class="meta"></span></h2>
-          <p id="proposalNote" class="meta"></p>
-          <div class="panel-actions">
-            <button id="rejectTyposBtn" type="button">一鍵拒絕全部錯字修正</button>
-            <button id="previewBtn" type="button">預覽 diff</button>
-            <button id="applyBtn" type="button" class="primary" disabled>
-              確認寫回檔案（先預覽）
-            </button>
-            <button id="cancelBtn" type="button">取消提案</button>
-          </div>
-          <ul id="changeList"></ul>
-        </section>
-
-        <section id="diffPanel" hidden>
-          <h2>Diff 預覽</h2>
-          <pre id="diffView"></pre>
-        </section>
-
         <p id="status" class="status" role="status"></p>
       </main>
     </div>
+
+    <!-- 提案/diff 浮動面板：蓋在本文上，本文不縮小、不捲動。
+         標題列可拖移（滑鼠/觸控），右上角可收合只剩標題列；
+         diff 預覽在面板內切換，不另外佔版面。 -->
+    <section id="proposalPanel" class="floating-panel" hidden>
+      <div id="proposalDragBar" class="floating-header">
+        <h2>變更提案 <span id="proposalSummary" class="meta"></span></h2>
+        <button id="panelCollapseBtn" type="button" aria-expanded="true"
+                title="收合/展開提案面板">收合</button>
+      </div>
+      <div id="proposalBody" class="floating-body">
+        <div class="panel-actions">
+          <button id="backToProposalsBtn" type="button" hidden>回到提案清單</button>
+          <button id="rejectTyposBtn" type="button">一鍵拒絕全部錯字修正</button>
+          <button id="previewBtn" type="button">預覽 diff</button>
+          <button id="applyBtn" type="button" class="primary" disabled>
+            確認寫回檔案（先預覽）
+          </button>
+          <button id="cancelBtn" type="button">取消提案</button>
+        </div>
+
+        <div id="proposalView">
+          <p id="proposalNote" class="meta"></p>
+          <ul id="changeList"></ul>
+        </div>
+
+        <div id="diffPanel" hidden>
+          <h3>Diff 預覽</h3>
+          <pre id="diffView"></pre>
+        </div>
+      </div>
+    </section>
 
     <footer>
       <div class="input-box">

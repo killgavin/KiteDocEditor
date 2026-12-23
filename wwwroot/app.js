@@ -5,9 +5,10 @@
 //       → AI 提案 →（兩處以上先跳提醒）→ 逐處接受/拒絕
 //       （重複目標選候選）→ 預覽 diff（取得 previewHash）
 //       → 確認寫回（勾選變更後必須重新預覽，後端 HMAC 驗證）
-// 版面：固定分區，文件區與提案面板各自捲動；提案出現時文件區
-//       自動捲到第一處變更，每處提案可「跳到變更處」對照上下文。
-//       左側欄整體可隱藏/開啟，狀態記 localStorage（區塊不獨立收合）。
+// 版面：提案/diff 是可拖移浮動面板，蓋在本文上；本文不縮小、
+//       不捲動，提案出現時也不自動切換閱讀/原始碼模式，
+//       只有按「跳到變更處」才切原始碼模式並捲到標記。
+//       面板位置與左側欄狀態記 localStorage。
 // ============================================================
 
 "use strict";
@@ -396,7 +397,7 @@ function clearProposals() {
   state.selections = {};
   state.previewHash = null;
   $("proposalPanel").hidden = true;
-  $("diffPanel").hidden = true;
+  showPanelView("proposals");
   updateApplyButton();
 }
 
@@ -493,13 +494,125 @@ function showMultiDialog(data) {
 }
 
 function showProposalPanel() {
+  // 每次提案出現預設展開、回到提案清單；本文完全不動：
+  // 不切換模式、不捲動文件區（任何模式都一樣）。
+  setPanelCollapsed(false);
+  showPanelView("proposals");
   $("proposalPanel").hidden = false;
   renderChangeList();
-  // 面板展開後文件區變矮，自動捲到第一處可定位的變更對照上下文；
-  // 整頁不捲動，提案就在下半部看得到。
-  const first = state.changes.find((c) => c.status !== "not-found");
-  if (first) jumpToChange(first.id);
+  positionFloatingPanel();
 }
+
+// 面板內切換：提案清單 / diff 預覽，寫回按鈕列兩邊共用。
+function showPanelView(view) {
+  const diff = view === "diff";
+  $("proposalView").hidden = diff;
+  $("diffPanel").hidden = !diff;
+  $("backToProposalsBtn").hidden = !diff;
+}
+
+// ---------- 浮動面板：定位、拖移、收合 ----------
+// 位置存 localStorage（kiteDocEditor.panelPos），下次提案出現維持；
+// 沒有存過就放在畫面下半部置中、輸入框上方。
+
+const PANEL_POS_KEY = "kiteDocEditor.panelPos";
+
+function clampPanelPosition(x, y) {
+  const panel = $("proposalPanel");
+  const width = panel.offsetWidth;
+  const headerHeight = Math.ceil(
+    $("proposalDragBar").getBoundingClientRect().height) || 44;
+  // 面板寬度放得下視窗時整體夾在畫面內（存的位置換到小螢幕也不會跑出去）；
+  // 放不下時至少留 120px 寬的標題列可見，隨時拖得回來。
+  const minX = width <= window.innerWidth ? 0 : -width + 120;
+  const maxX = width <= window.innerWidth
+    ? window.innerWidth - width
+    : window.innerWidth - 120;
+  // 多留 2px 緩衝（面板邊框與次像素進位），標題列完整留在畫面內。
+  const maxY = window.innerHeight - headerHeight - 2;
+  return {
+    x: Math.min(Math.max(x, minX), Math.max(maxX, minX)),
+    y: Math.min(Math.max(y, 0), Math.max(maxY, 0)),
+  };
+}
+
+function applyPanelPosition(x, y) {
+  const pos = clampPanelPosition(x, y);
+  const panel = $("proposalPanel");
+  panel.style.left = `${pos.x}px`;
+  panel.style.top = `${pos.y}px`;
+  return pos;
+}
+
+function positionFloatingPanel() {
+  let stored = null;
+  try {
+    stored = JSON.parse(localStorage.getItem(PANEL_POS_KEY));
+  } catch { /* 存壞了就用預設位置 */ }
+  if (stored && Number.isFinite(stored.x) && Number.isFinite(stored.y)) {
+    applyPanelPosition(stored.x, stored.y);
+    return;
+  }
+  // 預設：水平置中，底部貼在輸入框上方留一點間距。
+  const panel = $("proposalPanel");
+  const footerHeight = document.querySelector("footer").offsetHeight;
+  applyPanelPosition(
+    (window.innerWidth - panel.offsetWidth) / 2,
+    window.innerHeight - footerHeight - panel.offsetHeight - 12);
+}
+
+// 拖移：Pointer Events 同時支援滑鼠與觸控；按鈕不觸發拖移。
+let panelDrag = null;
+$("proposalDragBar").addEventListener("pointerdown", (event) => {
+  if (event.target.closest("button")) return;
+  const panel = $("proposalPanel");
+  const rect = panel.getBoundingClientRect();
+  panelDrag = {
+    pointerId: event.pointerId,
+    offsetX: event.clientX - rect.left,
+    offsetY: event.clientY - rect.top,
+  };
+  $("proposalDragBar").setPointerCapture(event.pointerId);
+  event.preventDefault();
+});
+$("proposalDragBar").addEventListener("pointermove", (event) => {
+  if (!panelDrag || event.pointerId !== panelDrag.pointerId) return;
+  applyPanelPosition(
+    event.clientX - panelDrag.offsetX,
+    event.clientY - panelDrag.offsetY);
+});
+function endPanelDrag(event) {
+  if (!panelDrag || event.pointerId !== panelDrag.pointerId) return;
+  panelDrag = null;
+  const rect = $("proposalPanel").getBoundingClientRect();
+  localStorage.setItem(PANEL_POS_KEY,
+    JSON.stringify({ x: rect.left, y: rect.top }));
+}
+$("proposalDragBar").addEventListener("pointerup", endPanelDrag);
+$("proposalDragBar").addEventListener("pointercancel", endPanelDrag);
+
+// 視窗尺寸改變（旋轉、縮放）時把面板拉回可見範圍。
+window.addEventListener("resize", () => {
+  const panel = $("proposalPanel");
+  if (panel.hidden) return;
+  const rect = panel.getBoundingClientRect();
+  applyPanelPosition(rect.left, rect.top);
+});
+
+function setPanelCollapsed(collapsed) {
+  $("proposalPanel").classList.toggle("collapsed", collapsed);
+  const btn = $("panelCollapseBtn");
+  btn.textContent = collapsed ? "展開" : "收合";
+  btn.setAttribute("aria-expanded", String(!collapsed));
+}
+$("panelCollapseBtn").addEventListener("click", () => {
+  setPanelCollapsed(!$("proposalPanel").classList.contains("collapsed"));
+  // 展開後高度變大，若底部超出視窗就往上拉回。
+  const rect = $("proposalPanel").getBoundingClientRect();
+  applyPanelPosition(rect.left, rect.top);
+});
+$("backToProposalsBtn").addEventListener("click", () =>
+  showPanelView("proposals"));
 
 // 把文件區捲到某處變更的錨點（顏色標記只在原始碼模式，必要時切過去）。
 function jumpToChange(changeId) {
@@ -615,7 +728,7 @@ async function previewDiff() {
       .map((line) =>
         `<span class="line ${line.type}">${prefix[line.type]}${escapeHtml(line.text)}</span>`)
       .join("");
-    $("diffPanel").hidden = false;
+    showPanelView("diff");
     state.previewHash = data.previewHash;
     updateApplyButton();
     setStatus("預覽完成，確認 diff 無誤後可寫回。", "ok");
