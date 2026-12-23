@@ -12,6 +12,9 @@
 //       不捲動，提案出現時也不自動切換閱讀/原始碼模式，
 //       只有按「跳到變更處」才切原始碼模式並捲到標記。
 //       面板位置與左側欄狀態記 localStorage。
+// 原始碼模式可直接編輯全文：儲存走與 AI 寫回相同的安全路徑
+// （備份/外部修改偵測/編碼與換行保留）；AI 提案待確認時不可編輯，
+// 未儲存修改切換檔案/模式/登出會跳確認提醒。
 // ============================================================
 
 "use strict";
@@ -22,7 +25,14 @@ const state = {
   fileRootId: null,      // 目前開啟檔案的根目錄編號
   filePath: null,        // 目前開啟檔案的相對路徑
   content: "",
+  fileHash: null,        // 開啟檔案當下的雜湊，直接編輯儲存時偵測外部修改
+  writable: false,       // 後端判定可否寫入（混合換行等會擋）
+  writeBlockReason: null,
+  newline: "LF",
   encodingCertain: true,
+  encodingConfirmed: true, // 編碼不確定時，使用者動過確認選單才算確認
+  mode: "render",        // "render" 閱讀 / "source" 原始碼
+  editing: false,        // 原始碼直接編輯中
   proposalSetId: null,
   changes: [],
   accepted: new Set(),
@@ -139,6 +149,9 @@ $("authForm").addEventListener("submit", async (event) => {
 });
 
 $("logoutBtn").addEventListener("click", async () => {
+  // 未儲存修改先確認，避免登出就遺失編輯內容。
+  if (!confirmDiscardEdit("登出")) return;
+  exitEditMode();
   await api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
   showAuth(false);
 });
@@ -237,6 +250,9 @@ async function loadRecent() {
 // ---------- 開啟檔案 ----------
 
 async function loadFile(rootId, path) {
+  // 未儲存修改切換檔案先確認；確認捨棄才離開編輯模式。
+  if (!confirmDiscardEdit("切換檔案")) return;
+  exitEditMode();
   try {
     const file = await api(
       `/api/file?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent(path)}`);
@@ -247,7 +263,13 @@ async function loadFile(rootId, path) {
     state.fileRootId = rootId;
     state.filePath = path;
     state.content = file.content;
+    state.fileHash = file.hash;
+    state.writable = file.writable;
+    state.writeBlockReason = file.writeBlockReason;
+    state.newline = file.newline;
     state.encodingCertain = file.encodingCertain;
+    // 編碼不確定時預設未確認：使用者動過確認選單後才可編輯儲存。
+    state.encodingConfirmed = file.encodingCertain;
     clearProposals();
     $("currentFile").textContent = path;
     $("docView").innerHTML = file.html;
@@ -256,9 +278,10 @@ async function loadFile(rootId, path) {
     $("sourceView").scrollTop = keepSourceScroll;
     $("fileMeta").textContent =
       `編碼：${file.encodingName}${file.encodingCertain ? "" : "（不確定）"}` +
-      `　換行：${file.newline}　唯讀顯示，寫入需經提案確認` +
+      `　換行：${file.newline}　閱讀唯讀，原始碼模式可直接編輯` +
       (file.writable ? "" : `　⚠ ${file.writeBlockReason}`);
     $("encodingRow").hidden = file.encodingCertain;
+    updateEditButton();
     setStatus("");
     loadRecent().catch(() => {});
   } catch (err) {
@@ -407,6 +430,7 @@ function clearProposals() {
   $("proposalPanel").hidden = true;
   showPanelView("proposals");
   updateApplyButton();
+  updateEditButton(); // 提案結束後編輯鈕恢復（若檔案可寫）
 }
 
 function invalidatePreview() {
@@ -428,6 +452,10 @@ function effectiveNewText(change) {
 }
 
 async function sendInstruction() {
+  if (state.editing) {
+    setStatus("編輯中，請先儲存或取消編輯，再下 AI 指令。", "error");
+    return;
+  }
   if (!state.filePath) {
     setStatus("請先從左側瀏覽開啟一個檔案。", "error");
     return;
@@ -461,6 +489,7 @@ async function sendInstruction() {
     state.previewHash = null;
     state.accepted = new Set(
       data.changes.filter((c) => c.status !== "not-found").map((c) => c.id));
+    updateEditButton(); // 提案待確認期間不可直接編輯（避免定位衝突）
     $("proposalNote").textContent = data.note ? `AI 說明：${data.note}` : "";
 
     if (data.changes.length === 0) {
@@ -867,11 +896,149 @@ $("multiCancelBtn").addEventListener("click", () => {
 $("modeRenderBtn").addEventListener("click", () => setMode("render"));
 $("modeSourceBtn").addEventListener("click", () => setMode("source"));
 function setMode(mode) {
+  // 編輯中切換模式：有未儲存修改先確認捨棄；沒改過就直接離開編輯。
+  if (state.editing && mode !== "source") {
+    if (!confirmDiscardEdit("切換模式")) return;
+    exitEditMode();
+  }
+  state.mode = mode;
   $("docView").hidden = mode !== "render";
-  $("sourceView").hidden = mode !== "source";
+  $("sourceView").hidden = mode !== "source" || state.editing;
+  $("sourceEditor").hidden = !state.editing;
   $("modeRenderBtn").classList.toggle("active", mode === "render");
   $("modeSourceBtn").classList.toggle("active", mode === "source");
+  updateEditButton();
 }
+
+// ---------- 原始碼模式直接編輯 ----------
+// 儲存走 /api/file/save，後端與 AI 寫回共用安全路徑（備份、外部修改
+// 偵測、原子替換、編碼/換行保留）。前端只負責狀態與提醒，不信任前端：
+// 路徑、雜湊、編碼、換行、長度後端都會再驗證。
+
+function isEditDirty() {
+  return state.editing && $("sourceEditor").value !== state.content;
+}
+
+// 有未儲存修改時跳確認；回傳 true 表示可以繼續（捨棄或本來就沒改）。
+function confirmDiscardEdit(action) {
+  if (!isEditDirty()) return true;
+  return window.confirm(
+    `文件有未儲存的修改，${action}將捨棄這些修改。確定要繼續嗎？`);
+}
+
+// 編輯鈕可用條件：原始碼模式、已開檔案、檔案可寫（混合換行等擋下）、
+// 編碼已確認、沒有 AI 提案待確認。不可用時 title 說明原因。
+function updateEditButton() {
+  const btn = $("editBtn");
+  btn.hidden = state.mode !== "source" || state.editing;
+  $("saveEditBtn").hidden = !state.editing;
+  $("cancelEditBtn").hidden = !state.editing;
+  $("editDirty").hidden = !isEditDirty();
+  let reason = "";
+  if (!state.filePath) reason = "請先開啟檔案";
+  else if (state.proposalSetId)
+    reason = "AI 提案待確認，請先確認或取消提案再編輯";
+  else if (state.newline === "mixed")
+    reason = "檔案為混合換行，請先統一換行再編輯";
+  else if (!state.encodingCertain && !state.encodingConfirmed)
+    reason = "編碼不確定，請先在上方確認編碼再編輯";
+  else if (!state.writable && state.encodingCertain)
+    reason = state.writeBlockReason || "此檔案不可寫入";
+  btn.disabled = reason !== "";
+  btn.title = reason || "直接編輯文件原始碼";
+  // 編輯中停用 AI 送出，避免提案定位與未儲存內容衝突。
+  if (state.editing) $("sendBtn").disabled = true;
+}
+
+function enterEditMode() {
+  if ($("editBtn").disabled) {
+    setStatus($("editBtn").title, "error");
+    return;
+  }
+  state.editing = true;
+  const editor = $("sourceEditor");
+  editor.value = state.content;
+  $("sourceView").hidden = true;
+  editor.hidden = false;
+  // 閱讀位置盡量保留：編輯區捲到原始碼檢視原本的位置。
+  editor.scrollTop = $("sourceView").scrollTop;
+  updateEditButton();
+  editor.focus();
+}
+
+function exitEditMode() {
+  if (!state.editing) return;
+  state.editing = false;
+  $("sourceEditor").hidden = true;
+  if (state.mode === "source") $("sourceView").hidden = false;
+  if (!state.proposalSetId) $("sendBtn").disabled = false;
+  updateEditButton();
+}
+
+async function saveEdit() {
+  if (!state.editing) return;
+  const editor = $("sourceEditor");
+  const keepScroll = editor.scrollTop;
+  $("saveEditBtn").disabled = true;
+  $("cancelEditBtn").disabled = true;
+  try {
+    const data = await api("/api/file/save", {
+      method: "POST",
+      body: JSON.stringify({
+        rootId: state.fileRootId,
+        path: state.filePath,
+        content: editor.value,
+        expectedHash: state.fileHash,
+        confirmedEncoding: state.encodingCertain
+          ? null
+          : $("encodingSelect").value,
+      }),
+    });
+    // 儲存成功：先離開編輯（避免 loadFile 的未儲存確認），
+    // 重新載入同步閱讀模式與原始碼檢視，位置盡量保留。
+    exitEditMode();
+    await loadFile(state.fileRootId, state.filePath);
+    $("sourceView").scrollTop = keepScroll;
+    setStatus(`已儲存，備份：${data.backupName}`, "ok");
+  } catch (err) {
+    // 儲存被拒（外部修改/編碼無法表示/混合換行等）：留在編輯模式，
+    // 內容不遺失，使用者可修正或取消；原檔未被動過。
+    setStatus(err.message, "error");
+  } finally {
+    $("saveEditBtn").disabled = false;
+    $("cancelEditBtn").disabled = false;
+    updateEditButton();
+  }
+}
+
+$("editBtn").addEventListener("click", enterEditMode);
+$("saveEditBtn").addEventListener("click", saveEdit);
+$("cancelEditBtn").addEventListener("click", () => {
+  // 取消不寫入，回到原始碼檢視；有改過先確認捨棄。
+  if (!confirmDiscardEdit("取消編輯")) return;
+  const keepScroll = $("sourceEditor").scrollTop;
+  exitEditMode();
+  $("sourceView").scrollTop = keepScroll;
+  setStatus("已取消編輯，未寫入任何變更。");
+});
+$("sourceEditor").addEventListener("input", updateEditButton);
+// Tab 鍵插入定位字元，不要跳出編輯區（寫程式/清單常用）。
+$("sourceEditor").addEventListener("keydown", (event) => {
+  if (event.key !== "Tab") return;
+  event.preventDefault();
+  const editor = event.target;
+  editor.setRangeText("\t", editor.selectionStart, editor.selectionEnd, "end");
+  updateEditButton();
+});
+// 編碼不確定時，使用者動過確認選單才算確認，之後才可編輯儲存。
+$("encodingSelect").addEventListener("change", () => {
+  state.encodingConfirmed = true;
+  updateEditButton();
+});
+// 關閉/重新整理頁面時，未儲存修改也提醒。
+window.addEventListener("beforeunload", (event) => {
+  if (isEditDirty()) event.preventDefault();
+});
 
 // ---------- 修改密碼 ----------
 

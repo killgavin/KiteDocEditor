@@ -264,6 +264,38 @@ app.MapGet("/api/file", (string rootId, string path) =>
     });
 });
 
+// ---------- API：原始碼模式直接編輯儲存 ----------
+// 與 AI 寫回共用 TextFileService.WriteAsync 安全路徑：寫入前備份、
+// 外部修改偵測（ExpectedHash 比對）、原子替換、編碼嚴格保留
+// （Big5 表示不了的字元拒寫）、換行依原檔案風格還原、混合換行拒寫。
+// 登入與 CSRF Origin 檢查由中介軟體統一處理（不在公開清單）。
+app.MapPost("/api/file/save", async (SaveFileRequest request) =>
+{
+    if (request.Content is null)
+        return Results.BadRequest(new { error = "缺少文件內容。" });
+    // 內容長度上限：個人文件編輯綽綽有餘，也擋異常大請求。
+    if (request.Content.Length > 2_000_000)
+        return Results.BadRequest(new { error = "文件內容太長（上限 200 萬字），拒絕儲存。" });
+    if (string.IsNullOrWhiteSpace(request.ExpectedHash))
+        return Results.BadRequest(new { error = "缺少檔案版本資訊，請重新載入後再試。" });
+
+    // 路徑仍走 PathGuard：根目錄範圍、副檔名白名單、reparse 逐層檢查，
+    // 前端不可指定任意絕對路徑繞過。
+    var (fullPath, error) = PathGuard.Resolve(request.RootId, request.Path, requireFile: true);
+    if (fullPath is null) return Results.BadRequest(new { error });
+
+    // textarea 送來的是 LF（或貼上的 CRLF/CR）：先正規化成 LF，
+    // WriteAsync 會依原檔案換行風格還原，避免 CRLF 變成 CRCRLF。
+    var normalized = request.Content.Replace("\r\n", "\n").Replace("\r", "\n");
+
+    var (written, writeError, backupName, newHash) = await TextFileService.WriteAsync(
+        fullPath, normalized, request.ExpectedHash.Trim(), request.ConfirmedEncoding);
+    if (!written)
+        return Results.Json(new { error = writeError }, statusCode: 409);
+
+    return Results.Ok(new { ok = true, BackupName = backupName, NewHash = newHash });
+});
+
 // ---------- API：設定（模型、金鑰狀態；金鑰只寫不讀） ----------
 app.MapGet("/api/settings", () => Results.Ok(new
 {

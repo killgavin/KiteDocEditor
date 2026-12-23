@@ -173,6 +173,16 @@ public sealed record ApplyRequest(
     Dictionary<string, int>? Selections, string PreviewHash,
     Dictionary<string, string>? EditedTexts = null);
 
+/// <summary>
+/// 原始碼模式直接編輯的儲存請求。前端只用根目錄編號＋相對路徑指認檔案，
+/// 後端仍走 PathGuard 解析；ExpectedHash 是開啟檔案當下的雜湊，
+/// 儲存前比對用來偵測外部修改（與 AI 寫回同一條安全路徑）。
+/// Content 換行由前端送 LF，後端正規化後再依原檔案換行風格還原。
+/// </summary>
+public sealed record SaveFileRequest(
+    string RootId, string Path, string Content,
+    string ExpectedHash, string? ConfirmedEncoding);
+
 public sealed record ModelSettingRequest(string Model);
 
 /// <summary>設定 API 金鑰（只寫入、不回傳；空字串表示清除）。</summary>

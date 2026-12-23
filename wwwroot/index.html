@@ -42,6 +42,12 @@
         <span class="spacer"></span>
         <button id="modeRenderBtn" type="button" class="mode active">閱讀模式</button>
         <button id="modeSourceBtn" type="button" class="mode">原始碼模式</button>
+        <!-- 原始碼模式直接編輯：編輯鈕只在原始碼模式顯示；
+             編輯中改顯示儲存/取消。AI 提案待確認時編輯鈕停用。 -->
+        <button id="editBtn" type="button" hidden>編輯</button>
+        <button id="saveEditBtn" type="button" class="primary" hidden>儲存</button>
+        <button id="cancelEditBtn" type="button" hidden>取消</button>
+        <span id="editDirty" class="meta" hidden>（未儲存）</span>
         <button id="logoutBtn" type="button">登出</button>
       </div>
       <p id="fileMeta" class="meta"></p>
@@ -113,6 +119,10 @@
       <main>
         <section id="docView" class="doc"></section>
         <pre id="sourceView" class="doc source" hidden></pre>
+        <!-- 直接編輯區：全文字 textarea，等寬字體，佔滿文件區自己捲動。
+             儲存走與 AI 寫回相同的安全路徑（備份/外部修改偵測/編碼保留）。 -->
+        <textarea id="sourceEditor" class="doc source-editor" hidden
+                  aria-label="文件原始碼編輯區" spellcheck="false"></textarea>
 
         <p id="status" class="status" role="status"></p>
       </main>

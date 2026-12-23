@@ -84,6 +84,23 @@ button.mode.active { background: #0969da; border-color: #0969da; color: #fff; }
   font-family: Consolas, "Noto Sans Mono CJK TC", monospace;
   font-size: 0.9rem;
 }
+/* 原始碼直接編輯區：與檢視同一塊文件區大小、自己捲動；
+   寬度不超出容器（手機不溢出），不可拉邊緣改大小破壞版面。 */
+.doc.source-editor {
+  width: 100%;
+  max-width: 100%;
+  resize: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: Consolas, "Noto Sans Mono CJK TC", monospace;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: inherit;
+}
+.doc.source-editor:focus {
+  outline: 2px solid #0969da;
+  outline-offset: -2px;
+}
 
 /* 原始碼模式的顏色標記 */
 mark.add    { background: #dafbe1; color: inherit; }
