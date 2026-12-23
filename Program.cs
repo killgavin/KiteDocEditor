@@ -174,6 +174,22 @@ app.MapPost("/api/auth/login", (PasswordRequest request, HttpContext ctx) =>
     }
 });
 
+// 修改密碼：不在公開清單裡，所以中介軟體已要求登入＋Origin/Referer 檢查。
+// 成功後其他 session 失效，目前這個保留（見 AuthService.ChangePassword）。
+app.MapPost("/api/auth/change-password",
+    (ChangePasswordRequest request, HttpContext ctx) =>
+{
+    var error = AuthService.ChangePassword(
+        request.CurrentPassword ?? "",
+        request.NewPassword ?? "",
+        request.NewPassword2 ?? "",
+        ctx.Request.Cookies[AuthService.CookieName],
+        SourceIp(ctx));
+    return error is null
+        ? Results.Ok(new { ok = true })
+        : Results.BadRequest(new { error });
+});
+
 app.MapPost("/api/auth/logout", (HttpContext ctx) =>
 {
     AuthService.Logout(ctx.Request.Cookies[AuthService.CookieName]);

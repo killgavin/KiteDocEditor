@@ -52,6 +52,41 @@ public static class AuthService
         return null;
     }
 
+    /// <summary>
+    /// 修改密碼：驗證目前密碼、新密碼長度與兩次一致後更新雜湊並存檔。
+    /// 成功後其他既有 session 全部失效，只保留 keepToken 這個 session，
+    /// 避免改密碼後舊登入（例如遺失的裝置）還能繼續用。
+    /// 目前密碼錯誤也計入登入限速，避免已登入畫面被拿來猜密碼。
+    /// 回傳錯誤訊息，成功回傳 null。
+    /// </summary>
+    public static string? ChangePassword(
+        string currentPassword, string newPassword, string newPassword2,
+        string? keepToken, string sourceIp)
+    {
+        if (!PasswordIsSet) return "尚未設定密碼，請先完成首次設定。";
+        if (IsRateLimited(sourceIp))
+            return "嘗試次數過多，請 10 分鐘後再試。";
+        if (!VerifyPassword(currentPassword))
+        {
+            RecordFailure(sourceIp);
+            return "目前密碼不正確，未變更。";
+        }
+        if (newPassword.Length < 8) return "新密碼至少 8 個字元。";
+        if (newPassword != newPassword2) return "兩次輸入的新密碼不一致。";
+
+        SettingsStore.Current.PasswordHash = HashPassword(newPassword);
+        SettingsStore.Save();
+
+        // 清掉其他 session，保留目前這個（session 都在記憶體字典裡）。
+        foreach (var token in Sessions.Keys)
+        {
+            if (token != keepToken)
+                Sessions.TryRemove(token, out _);
+        }
+        Failures.TryRemove(sourceIp, out _);
+        return null;
+    }
+
     /// <summary>PBKDF2 雜湊。格式：pbkdf2-sha256$迭代次數$鹽(base64)$雜湊(base64)。</summary>
     private static string HashPassword(string password)
     {

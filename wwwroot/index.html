@@ -3,7 +3,10 @@
   index.html：主畫面結構。原生 HTML/CSS/JS，不用框架。
   版面：登入/首次設定 → 左側檔案瀏覽（根目錄/子目錄/最近開啟）＋設定區，
         右側文件唯讀顯示＋提案/diff 面板，下方小輸入框。
-  手機寬度時改為上下排列。
+  固定分區版面：整頁不捲動，文件區與提案面板各自內部捲動，
+  長文件送出後提案直接出現在下半部，不必捲到文件尾巴。
+  左側欄整體可隱藏/開啟（狀態記在 localStorage），區塊不做獨立收合。
+  手機寬度時改為上下排列，側欄預設收起。
 -->
 <html lang="zh-Hant">
 <head>
@@ -33,6 +36,8 @@
     <header>
       <h1>KiteDocEditor <span class="badge">階段二</span></h1>
       <div class="toolbar">
+        <button id="sidebarToggleBtn" type="button" aria-expanded="true"
+                title="顯示/隱藏左側檔案欄">☰ 檔案欄</button>
         <span id="currentFile" class="meta">尚未開啟檔案</span>
         <span class="spacer"></span>
         <button id="modeRenderBtn" type="button" class="mode active">閱讀模式</button>
@@ -51,7 +56,7 @@
     </header>
 
     <div class="layout">
-      <aside>
+      <aside id="sidebar">
         <section class="side-panel">
           <h2>檔案瀏覽</h2>
           <div class="toolbar">
@@ -67,18 +72,41 @@
           <ul id="recentList" class="browse"></ul>
         </section>
 
-        <section class="side-panel">
+        <section class="side-panel" id="aiSettingsPanel">
           <h2>AI 設定</h2>
-          <p id="keyStatus" class="meta"></p>
-          <label>模型
-            <select id="modelSelect"></select>
-          </label>
-          <button id="refreshModelsBtn" type="button">重新載入模型清單</button>
-          <label>LLM share 金鑰（只寫入本機設定，不會顯示）
-            <input id="apiKeyInput" type="password" autocomplete="off"
-                   placeholder="貼上金鑰後按儲存">
-          </label>
-          <button id="saveKeyBtn" type="button">儲存金鑰</button>
+          <div id="aiSettingsBody">
+            <p id="keyStatus" class="meta"></p>
+            <label>模型
+              <select id="modelSelect"></select>
+            </label>
+            <button id="refreshModelsBtn" type="button">重新載入模型清單</button>
+            <label>LLM share 金鑰（只寫入本機設定，不會顯示）
+              <input id="apiKeyInput" type="password" autocomplete="off"
+                     placeholder="貼上金鑰後按儲存">
+            </label>
+            <button id="saveKeyBtn" type="button">儲存金鑰</button>
+          </div>
+        </section>
+
+        <section class="side-panel" id="passwordPanel">
+          <h2>修改密碼</h2>
+          <div id="passwordBody">
+            <label>目前密碼
+              <input id="currentPasswordInput" type="password"
+                     autocomplete="current-password">
+            </label>
+            <label>新密碼（至少 8 字元）
+              <input id="newPasswordInput" type="password"
+                     autocomplete="new-password">
+            </label>
+            <label>再次輸入新密碼
+              <input id="newPassword2Input" type="password"
+                     autocomplete="new-password">
+            </label>
+            <button id="changePasswordBtn" type="button">修改密碼</button>
+            <p id="passwordStatus" class="status" role="status"></p>
+            <p class="meta">修改成功後，其他裝置的登入會失效，這台裝置保持登入。</p>
+          </div>
         </section>
       </aside>
 

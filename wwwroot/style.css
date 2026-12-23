@@ -1,9 +1,13 @@
-/* style.css：畫面樣式。顏色約定：新增綠、刪除紅、修改黃、錯字修正紫。 */
+/* style.css：畫面樣式。顏色約定：新增綠、刪除紅、修改黃、錯字修正紫。
+   版面：固定分區（整頁不捲動），文件區與提案/diff 面板各自內部捲動；
+   左側欄整體可隱藏/開啟，區塊不獨立收合。 */
 
 * { box-sizing: border-box; }
 
 /* hidden 屬性必須真的隱藏，不被 label 等 display 規則蓋掉（登入畫面確認欄位） */
 [hidden] { display: none !important; }
+
+html, body { height: 100%; }
 
 body {
   margin: 0;
@@ -13,7 +17,17 @@ body {
   background: #f6f8fa;
 }
 
+/* 固定分區版面：app 佔滿視窗高度，header/footer 固定，
+   中間 layout 佔剩餘高度，各區自己捲動，整頁不捲。 */
+#appView {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
 header, footer {
+  flex: none;
+  width: 100%;
   max-width: 1280px;
   margin: 0 auto;
   padding: 0 16px;
@@ -51,13 +65,17 @@ button {
 button.primary { background: #1f883d; border-color: #1f883d; color: #fff; }
 button.mode.active { background: #0969da; border-color: #0969da; color: #fff; }
 
+/* 文件區：佔 main 剩餘高度並自己捲動，閱讀位置不被提案面板推走。 */
 .doc {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
   background: #fff;
   border: 1px solid #d0d7de;
   border-radius: 8px;
   padding: 16px 20px;
-  margin: 12px 0;
-  overflow-x: auto;
+  margin: 12px 0 0;
+  overflow: auto;
 }
 .doc.source {
   white-space: pre-wrap;
@@ -73,7 +91,32 @@ mark.replace { background: #fff8c5; color: inherit; }
 mark.typo   { background: #fbefff; color: inherit; outline: 1px dashed #8250df; }
 
 section { margin: 16px 0; }
-.panel-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+
+/* 提案/diff 面板：固定在文件區下方、自己內部捲動，
+   長文件也不用捲頁面找提案；收起時文件區自動恢復全高。 */
+#proposalPanel, #diffPanel {
+  /* flex: none＋max-height：高度依內容、最多佔 main 四成左右，
+     不被文件區的 flex 伸縮壓扁，超出部分面板自己捲。 */
+  flex: none;
+  overflow-y: auto;
+  margin: 12px 0 0;
+  padding-right: 4px;
+}
+#proposalPanel { max-height: 40%; }
+#diffPanel { max-height: 35%; }
+#proposalPanel h2, #diffPanel h2 { font-size: 1.05rem; margin: 4px 0 8px; }
+
+/* 面板按鈕列黏在面板頂部，捲提案清單時隨時可按。 */
+.panel-actions {
+  display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;
+  position: sticky; top: 0; z-index: 1;
+  background: #f6f8fa; padding: 6px 0;
+}
+.jump-btn { margin-left: 8px; padding: 2px 10px; font-size: 0.85rem; }
+
+/* 跳到變更處時短暫反白錨點，方便眼睛找到位置。 */
+.mark-anchor { border-radius: 3px; transition: background-color 0.3s; }
+.mark-anchor.flash { background: #fff3b0; outline: 2px solid #d4a72c; }
 
 #changeList { list-style: none; padding: 0; }
 #changeList li {
@@ -121,13 +164,11 @@ section { margin: 16px 0; }
 #diffView .line.add    { background: #dafbe1; }
 #diffView .line.delete { background: #ffebe9; }
 
-.status { min-height: 1.6em; }
+.status { min-height: 1.6em; flex: none; margin: 8px 0; }
 .status.error { color: #cf222e; }
 .status.ok { color: #1f883d; }
 
 footer {
-  position: sticky;
-  bottom: 0;
   background: #f6f8fa;
   padding-top: 8px;
   padding-bottom: 12px;
@@ -171,16 +212,32 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 .auth button { width: 100%; margin-top: 8px; }
 
 .layout {
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 300px 1fr;
+  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 16px;
+  width: 100%;
   max-width: 1280px;
   margin: 0 auto;
   padding: 0 16px;
-  align-items: start;
 }
+/* 左側欄隱藏：文件區變寬（狀態由 app.js 記在 localStorage）。 */
+#appView.sidebar-hidden .layout { grid-template-columns: minmax(0, 1fr); }
+#appView.sidebar-hidden #sidebar { display: none; }
+#sidebar { min-height: 0; overflow-y: auto; padding-right: 2px; }
+
 @media (max-width: 800px) {
-  .layout { grid-template-columns: 1fr; }
+  /* 手機：上下排列；側欄開啟時佔上半部自己捲，文件區在下；
+     提案面板約佔 main 五成。側欄預設收起（app.js 處理）。 */
+  .layout { display: flex; flex-direction: column; gap: 0; }
+  #sidebar { flex: none; max-height: 45%; }
+  main { flex: 1 1 auto; }
+  #proposalPanel { max-height: 50%; }
+  #diffPanel { max-height: 45%; }
+  .browse { max-height: 25vh; }
+  header h1 { font-size: 1.1rem; margin: 10px 0 6px; }
 }
 .side-panel {
   background: #fff;
@@ -215,5 +272,10 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.doc { min-height: 200px; }
-main { min-width: 0; }
+/* main 是直向 flex：文件區伸縮、提案/diff 面板在下、狀態列固定底部。 */
+main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}

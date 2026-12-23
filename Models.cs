@@ -143,6 +143,10 @@ public sealed record RecentFile(string RootId, string RelativePath, string Name,
 
 public sealed record PasswordRequest(string Password);
 
+/// <summary>修改密碼請求：目前密碼＋新密碼（兩次，後端驗證一致）。</summary>
+public sealed record ChangePasswordRequest(
+    string CurrentPassword, string NewPassword, string NewPassword2);
+
 public sealed record ProposalRequest(
     string RootId, string Path, string Instruction, string? ConfirmedEncoding);
 

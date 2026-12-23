@@ -5,6 +5,9 @@
 //       → AI 提案 →（兩處以上先跳提醒）→ 逐處接受/拒絕
 //       （重複目標選候選）→ 預覽 diff（取得 previewHash）
 //       → 確認寫回（勾選變更後必須重新預覽，後端 HMAC 驗證）
+// 版面：固定分區，文件區與提案面板各自捲動；提案出現時文件區
+//       自動捲到第一處變更，每處提案可「跳到變更處」對照上下文。
+//       左側欄整體可隱藏/開啟，狀態記 localStorage（區塊不獨立收合）。
 // ============================================================
 
 "use strict";
@@ -24,6 +27,30 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+// ---------- 版面狀態：側欄整體隱藏/開啟（localStorage 記住） ----------
+// 左側四個區塊（檔案瀏覽、最近開啟、AI 設定、修改密碼）一起收合，
+// 不做各區塊獨立收合。手機寬度第一次使用時側欄預設收起，
+// 讓文件區先佔滿畫面；使用者切換過之後以記住的狀態為準。
+
+function loadLayoutState() {
+  const storedSidebar = localStorage.getItem("kiteDocEditor.sidebarHidden");
+  const sidebarHidden = storedSidebar !== null
+    ? storedSidebar === "1"
+    : window.matchMedia("(max-width: 800px)").matches;
+  applySidebarHidden(sidebarHidden);
+}
+
+function applySidebarHidden(hidden) {
+  $("appView").classList.toggle("sidebar-hidden", hidden);
+  $("sidebarToggleBtn").setAttribute("aria-expanded", String(!hidden));
+}
+
+$("sidebarToggleBtn").addEventListener("click", () => {
+  const hidden = !$("appView").classList.contains("sidebar-hidden");
+  applySidebarHidden(hidden);
+  localStorage.setItem("kiteDocEditor.sidebarHidden", hidden ? "1" : "0");
+});
 
 function setStatus(message, kind = "") {
   const el = $("status");
@@ -208,6 +235,10 @@ async function loadFile(rootId, path) {
   try {
     const file = await api(
       `/api/file?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent(path)}`);
+    // 同一檔案重新載入（例如寫回後）保留閱讀位置；換檔案回到開頭。
+    const sameFile = state.fileRootId === rootId && state.filePath === path;
+    const keepDocScroll = sameFile ? $("docView").scrollTop : 0;
+    const keepSourceScroll = sameFile ? $("sourceView").scrollTop : 0;
     state.fileRootId = rootId;
     state.filePath = path;
     state.content = file.content;
@@ -216,6 +247,8 @@ async function loadFile(rootId, path) {
     $("currentFile").textContent = path;
     $("docView").innerHTML = file.html;
     renderSource();
+    $("docView").scrollTop = keepDocScroll;
+    $("sourceView").scrollTop = keepSourceScroll;
     $("fileMeta").textContent =
       `編碼：${file.encodingName}${file.encodingCertain ? "" : "（不確定）"}` +
       `　換行：${file.newline}　唯讀顯示，寫入需經提案確認` +
@@ -261,18 +294,22 @@ function renderSource() {
     html += escapeHtml(state.content.slice(cursor, index));
     const rejected = !state.accepted.has(change.id);
     const cls = change.category === "typo" ? "typo" : change.type;
+    // 每處變更包一層錨點 span（data-change-id），「跳到變更處」靠它定位；
+    // 就算該處被拒絕、沒有顏色標記，錨點還在，一樣跳得到。
+    let inner;
     if (change.type === "add") {
-      html += escapeHtml(change.targetText);
-      if (!rejected) html += `<mark class="add">${escapeHtml(change.newText)}</mark>`;
+      inner = escapeHtml(change.targetText);
+      if (!rejected) inner += `<mark class="add">${escapeHtml(change.newText)}</mark>`;
     } else if (change.type === "delete") {
-      html += rejected
+      inner = rejected
         ? escapeHtml(change.targetText)
         : `<mark class="delete">${escapeHtml(change.targetText)}</mark>`;
     } else {
-      html += rejected
+      inner = rejected
         ? escapeHtml(change.targetText)
         : `<mark class="${cls}">${escapeHtml(change.newText)}</mark>`;
     }
+    html += `<span class="mark-anchor" data-change-id="${escapeHtml(change.id)}">${inner}</span>`;
     cursor = index + change.targetText.length;
   }
   html += escapeHtml(state.content.slice(cursor));
@@ -400,6 +437,8 @@ async function sendInstruction() {
           : $("encodingSelect").value,
       }),
     });
+    // 送出成功就清空輸入框；失敗時走 catch，保留文字方便重送。
+    $("instruction").value = "";
     state.proposalSetId = data.proposalSetId;
     state.changes = data.changes;
     state.selections = {};
@@ -410,16 +449,17 @@ async function sendInstruction() {
 
     if (data.changes.length === 0) {
       clearProposals();
+      renderSource();
       setStatus(data.note || "AI 沒有提出任何變更。", "ok");
       return;
     }
     setStatus("");
+    renderSource();
     if (data.changeCount >= 2) {
       showMultiDialog(data);
     } else {
       showProposalPanel();
     }
-    renderSource();
     updateApplyButton();
   } catch (err) {
     setStatus(err.message, "error");
@@ -455,6 +495,28 @@ function showMultiDialog(data) {
 function showProposalPanel() {
   $("proposalPanel").hidden = false;
   renderChangeList();
+  // 面板展開後文件區變矮，自動捲到第一處可定位的變更對照上下文；
+  // 整頁不捲動，提案就在下半部看得到。
+  const first = state.changes.find((c) => c.status !== "not-found");
+  if (first) jumpToChange(first.id);
+}
+
+// 把文件區捲到某處變更的錨點（顏色標記只在原始碼模式，必要時切過去）。
+function jumpToChange(changeId) {
+  if ($("sourceView").hidden) setMode("source");
+  const view = $("sourceView");
+  const anchor = view.querySelector(
+    `.mark-anchor[data-change-id="${CSS.escape(changeId)}"]`);
+  if (!anchor) {
+    setStatus("這處變更尚未定位（可能要先選擇候選位置）。", "error");
+    return;
+  }
+  // 錨點放到文件區約三分之一高，上下文都看得到。
+  const top = anchor.getBoundingClientRect().top
+    - view.getBoundingClientRect().top + view.scrollTop;
+  view.scrollTop = Math.max(0, top - view.clientHeight / 3);
+  anchor.classList.add("flash");
+  setTimeout(() => anchor.classList.remove("flash"), 1500);
 }
 
 function renderChangeList() {
@@ -483,6 +545,8 @@ function renderChangeList() {
       <span class="tag">${typeLabel[change.type] || change.type}</span>
       ${change.isCollateral ? '<span class="tag">連帶影響</span>' : ""}
       ${change.category === "typo" ? '<span class="tag">錯字修正</span>' : ""}
+      <button type="button" class="jump-btn"
+              ${change.status === "not-found" ? "disabled" : ""}>跳到變更處</button>
       <div class="reason">${escapeHtml(change.reason)}${statusNote}</div>
       <div class="snippet">${escapeHtml(snippet(change))}</div>`;
 
@@ -510,6 +574,8 @@ function renderChangeList() {
       li.appendChild(box);
     }
 
+    li.querySelector(".jump-btn").addEventListener("click", () =>
+      jumpToChange(change.id));
     li.querySelector("input[type=checkbox]").addEventListener("change", (event) => {
       if (event.target.checked) state.accepted.add(change.id);
       else state.accepted.delete(change.id);
@@ -625,4 +691,47 @@ function setMode(mode) {
   $("modeSourceBtn").classList.toggle("active", mode === "source");
 }
 
+// ---------- 修改密碼 ----------
+
+$("changePasswordBtn").addEventListener("click", async () => {
+  const status = $("passwordStatus");
+  const currentPassword = $("currentPasswordInput").value;
+  const newPassword = $("newPasswordInput").value;
+  const newPassword2 = $("newPassword2Input").value;
+  // 前端先擋明顯錯誤，後端仍會再驗證一次（不信任前端）。
+  if (!currentPassword || !newPassword) {
+    status.textContent = "請輸入目前密碼與新密碼。";
+    status.className = "status error";
+    return;
+  }
+  if (newPassword.length < 8) {
+    status.textContent = "新密碼至少 8 個字元。";
+    status.className = "status error";
+    return;
+  }
+  if (newPassword !== newPassword2) {
+    status.textContent = "兩次輸入的新密碼不一致。";
+    status.className = "status error";
+    return;
+  }
+  $("changePasswordBtn").disabled = true;
+  try {
+    await api("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, newPassword, newPassword2 }),
+    });
+    $("currentPasswordInput").value = "";
+    $("newPasswordInput").value = "";
+    $("newPassword2Input").value = "";
+    status.textContent = "密碼已修改，其他裝置的登入已失效，這台裝置保持登入。";
+    status.className = "status ok";
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = "status error";
+  } finally {
+    $("changePasswordBtn").disabled = false;
+  }
+});
+
+loadLayoutState();
 initAuth().catch((err) => setStatus(err.message, "error"));
