@@ -2,6 +2,9 @@
 
 * { box-sizing: border-box; }
 
+/* hidden 屬性必須真的隱藏，不被 label 等 display 規則蓋掉（登入畫面確認欄位） */
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif;

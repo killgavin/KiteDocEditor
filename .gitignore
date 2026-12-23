@@ -7,3 +7,5 @@ settings.local.json
 settings.local.json.tmp
 *.pfx
 *.key
+# 私有 CA 與伺服器憑證只留在本機，整個資料夾不進版控
+certs/
