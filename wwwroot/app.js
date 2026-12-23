@@ -3,8 +3,11 @@
 // ------------------------------------------------------------
 // 流程：登入（或首次設定密碼）→ 瀏覽 D/E 碟開啟檔案 → 輸入指令
 //       → AI 提案 →（兩處以上先跳提醒）→ 逐處接受/拒絕
-//       （重複目標選候選）→ 預覽 diff（取得 previewHash）
-//       → 確認寫回（勾選變更後必須重新預覽，後端 HMAC 驗證）
+//       （重複目標選候選；新內容可在面板直接手動修改）
+//       → 確認寫回（一鍵：內部自動預覽取得 previewHash 再套用，
+//         後端 HMAC 綁定含修改後文字；也可先手動預覽 diff）
+//       指令在提案待確認期間保留在輸入框、送出鈕停用，
+//       取消提案文字還在可改了重送，寫回成功才清空。
 // 版面：提案/diff 是可拖移浮動面板，蓋在本文上；本文不縮小、
 //       不捲動，提案出現時也不自動切換閱讀/原始碼模式，
 //       只有按「跳到變更處」才切原始碼模式並捲到標記。
@@ -24,7 +27,8 @@ const state = {
   changes: [],
   accepted: new Set(),
   selections: {},        // multiple 提案的候選選擇 {changeId: ordinal}
-  previewHash: null,     // 預覽綁定值，勾選變更後失效
+  editedTexts: {},       // 面板手動修改後的新內容 {changeId: 文字}，與原提案不同才記
+  previewHash: null,     // 預覽綁定值，勾選/編輯變更後失效
 };
 
 const $ = (id) => document.getElementById(id);
@@ -300,7 +304,7 @@ function renderSource() {
     let inner;
     if (change.type === "add") {
       inner = escapeHtml(change.targetText);
-      if (!rejected) inner += `<mark class="add">${escapeHtml(change.newText)}</mark>`;
+      if (!rejected) inner += `<mark class="add">${escapeHtml(effectiveNewText(change))}</mark>`;
     } else if (change.type === "delete") {
       inner = rejected
         ? escapeHtml(change.targetText)
@@ -308,7 +312,7 @@ function renderSource() {
     } else {
       inner = rejected
         ? escapeHtml(change.targetText)
-        : `<mark class="${cls}">${escapeHtml(change.newText)}</mark>`;
+        : `<mark class="${cls}">${escapeHtml(effectiveNewText(change))}</mark>`;
     }
     html += `<span class="mark-anchor" data-change-id="${escapeHtml(change.id)}">${inner}</span>`;
     cursor = index + change.targetText.length;
@@ -395,7 +399,11 @@ function clearProposals() {
   state.changes = [];
   state.accepted.clear();
   state.selections = {};
+  state.editedTexts = {};
   state.previewHash = null;
+  // 提案結束（取消/寫回/換檔案）：送出鈕恢復可用。
+  // 輸入框文字不在這裡動——取消時保留、寫回成功才由 applyChanges 清空。
+  $("sendBtn").disabled = false;
   $("proposalPanel").hidden = true;
   showPanelView("proposals");
   updateApplyButton();
@@ -406,12 +414,17 @@ function invalidatePreview() {
   updateApplyButton();
 }
 
+// 一鍵確認：不用先手動預覽，按下後內部自動預覽再寫回。
+// 沒有接受任何變更（或沒有提案）時才停用。
 function updateApplyButton() {
   const btn = $("applyBtn");
-  btn.disabled = !state.previewHash;
-  btn.textContent = state.previewHash
-    ? "確認寫回檔案"
-    : "確認寫回檔案（先預覽）";
+  btn.disabled = !state.proposalSetId || state.accepted.size === 0;
+  btn.textContent = "確認寫回檔案";
+}
+
+// 某處提案目前有效的新內容：手動修改過就用修改後文字，否則用 AI 提案原文。
+function effectiveNewText(change) {
+  return state.editedTexts[change.id] ?? change.newText;
 }
 
 async function sendInstruction() {
@@ -438,11 +451,13 @@ async function sendInstruction() {
           : $("encodingSelect").value,
       }),
     });
-    // 送出成功就清空輸入框；失敗時走 catch，保留文字方便重送。
-    $("instruction").value = "";
+    // 指令保留在輸入框：提案待確認期間不清空、送出鈕停用，
+    // 取消提案後文字還在、改幾個字就能重送；寫回成功才清空。
+    // 送出失敗走 catch，文字同樣保留。
     state.proposalSetId = data.proposalSetId;
     state.changes = data.changes;
     state.selections = {};
+    state.editedTexts = {};
     state.previewHash = null;
     state.accepted = new Set(
       data.changes.filter((c) => c.status !== "not-found").map((c) => c.id));
@@ -464,9 +479,10 @@ async function sendInstruction() {
     updateApplyButton();
   } catch (err) {
     setStatus(err.message, "error");
-  } finally {
     $("sendBtn").disabled = false;
   }
+  // 成功且有提案待確認：送出鈕維持停用（避免重複送出同一指令），
+  // 取消或寫回時由 clearProposals 恢復。無變更時上面已 clearProposals 恢復。
 }
 
 function showMultiDialog(data) {
@@ -658,10 +674,43 @@ function renderChangeList() {
       <span class="tag">${typeLabel[change.type] || change.type}</span>
       ${change.isCollateral ? '<span class="tag">連帶影響</span>' : ""}
       ${change.category === "typo" ? '<span class="tag">錯字修正</span>' : ""}
+      <span class="tag edited-tag" ${change.id in state.editedTexts ? "" : "hidden"}>已手動修改</span>
       <button type="button" class="jump-btn"
               ${change.status === "not-found" ? "disabled" : ""}>跳到變更處</button>
       <div class="reason">${escapeHtml(change.reason)}${statusNote}</div>
       <div class="snippet">${escapeHtml(snippet(change))}</div>`;
+
+    // 新內容可直接在面板修改（add/replace）。刪除型沒有新內容可改，
+    // 不提供編輯框（要改請取消勾選後重新下指令，後端也會拒絕）；
+    // 定位失敗的提案無法套用，同樣停用編輯。
+    // multiple 還沒選候選也可以先改文字，選好位置後一起寫回。
+    if (change.type !== "delete") {
+      const editLabel = document.createElement("label");
+      editLabel.className = "edit-label";
+      editLabel.textContent = "新內容（可直接修改）";
+      const textarea = document.createElement("textarea");
+      textarea.className = "edit-new-text";
+      textarea.rows = Math.min(6,
+        Math.max(2, effectiveNewText(change).split("\n").length));
+      textarea.value = effectiveNewText(change);
+      textarea.disabled = change.status === "not-found";
+      textarea.setAttribute("aria-label", `修改提案「${change.title}」的新內容`);
+      textarea.addEventListener("input", () => {
+        // 與 AI 原提案相同就移除紀錄（改回原樣＝未修改）；
+        // 不同才記入 editedTexts，預覽/寫回時送後端驗證。
+        if (textarea.value === change.newText) {
+          delete state.editedTexts[change.id];
+        } else {
+          state.editedTexts[change.id] = textarea.value;
+        }
+        li.querySelector(".edited-tag").hidden =
+          !(change.id in state.editedTexts);
+        invalidatePreview(); // 編輯使舊 diff 預覽失效，確認時內部重新預覽
+        renderSource();
+      });
+      editLabel.appendChild(textarea);
+      li.appendChild(editLabel);
+    }
 
     // multiple：候選位置單選清單（P1-04 使用者選擇，伺服器不猜）。
     if (change.status === "multiple") {
@@ -702,18 +751,21 @@ function renderChangeList() {
   updateSummary();
 }
 
+// 摘要只顯示原文（新內容在下方編輯框，可直接修改，不重複顯示）。
 function snippet(change) {
-  if (change.type === "add") return `＋ ${change.newText.trim()}`;
-  if (change.type === "delete") return `－ ${change.targetText.trim()}`;
-  return `－ ${change.targetText}\n＋ ${change.newText}`;
+  if (change.type === "add") return `＋ 新增於「${change.targetText.trim()}」之後`;
+  return `－ ${change.targetText}`;
 }
 
 function updateSummary() {
   $("proposalSummary").textContent =
     `（共 ${state.changes.length} 處，已接受 ${state.accepted.size} 處）`;
+  updateApplyButton();
 }
 
-async function previewDiff() {
+// 取得 diff 預覽與 previewHash。showView=true 切到 diff 畫面（手動預覽）；
+// 一鍵確認時 showView=false，只拿綁定值不切畫面。成功回 true。
+async function previewDiff(showView = true) {
   try {
     const data = await api("/api/preview", {
       method: "POST",
@@ -721,6 +773,7 @@ async function previewDiff() {
         proposalSetId: state.proposalSetId,
         acceptedIds: [...state.accepted],
         selections: state.selections,
+        editedTexts: state.editedTexts,
       }),
     });
     const prefix = { add: "+ ", delete: "- ", context: "  " };
@@ -728,34 +781,44 @@ async function previewDiff() {
       .map((line) =>
         `<span class="line ${line.type}">${prefix[line.type]}${escapeHtml(line.text)}</span>`)
       .join("");
-    showPanelView("diff");
+    if (showView) showPanelView("diff");
     state.previewHash = data.previewHash;
     updateApplyButton();
-    setStatus("預覽完成，確認 diff 無誤後可寫回。", "ok");
+    if (showView) setStatus("預覽完成，確認 diff 無誤後可寫回。", "ok");
+    return true;
   } catch (err) {
+    state.previewHash = null;
     setStatus(err.message, "error");
+    return false;
   }
 }
 
+// 一鍵確認寫回：還沒有有效預覽（未預覽、或勾選/編輯後失效）時，
+// 內部先自動預覽取得 previewHash 再套用，一次完成；預覽失敗不寫入。
 async function applyChanges() {
   if (state.accepted.size === 0) {
     setStatus("沒有接受任何變更，不寫入。", "error");
     return;
   }
-  if (!state.previewHash) {
-    setStatus("請先預覽 diff，確認後再寫回。", "error");
-    return;
-  }
+  $("applyBtn").disabled = true;
+  $("previewBtn").disabled = true;
   try {
+    if (!state.previewHash) {
+      const previewed = await previewDiff(false);
+      if (!previewed) return; // 錯誤訊息已顯示，未寫入
+    }
     const data = await api("/api/apply", {
       method: "POST",
       body: JSON.stringify({
         proposalSetId: state.proposalSetId,
         acceptedIds: [...state.accepted],
         selections: state.selections,
+        editedTexts: state.editedTexts,
         previewHash: state.previewHash,
       }),
     });
+    // 寫回成功才清空輸入框（指令已完成）；取消提案則保留文字。
+    $("instruction").value = "";
     const rootId = state.fileRootId;
     const path = state.filePath;
     await loadFile(rootId, path);
@@ -763,19 +826,27 @@ async function applyChanges() {
       `已寫回 ${data.appliedCount} 處變更，備份：${data.backupName}`, "ok");
   } catch (err) {
     setStatus(err.message, "error");
+  } finally {
+    $("previewBtn").disabled = false;
+    updateApplyButton();
   }
+}
+
+// 取消提案：指令文字本來就保留在輸入框，不需還原；
+// clearProposals 會恢復送出鈕，改幾個字就能重送。
+function cancelProposals() {
+  clearProposals();
+  renderSource();
+  setStatus("已取消提案，未寫入任何變更。指令保留在輸入框，可修改後重送。");
+  $("instruction").focus();
 }
 
 // ---------- 事件綁定 ----------
 
 $("sendBtn").addEventListener("click", sendInstruction);
-$("previewBtn").addEventListener("click", previewDiff);
+$("previewBtn").addEventListener("click", () => previewDiff(true));
 $("applyBtn").addEventListener("click", applyChanges);
-$("cancelBtn").addEventListener("click", () => {
-  clearProposals();
-  renderSource();
-  setStatus("已取消提案，未寫入任何變更。");
-});
+$("cancelBtn").addEventListener("click", cancelProposals);
 $("rejectTyposBtn").addEventListener("click", () => {
   for (const change of state.changes) {
     if (change.category === "typo") state.accepted.delete(change.id);
@@ -790,9 +861,7 @@ $("multiConfirmBtn").addEventListener("click", () => {
 });
 $("multiCancelBtn").addEventListener("click", () => {
   $("multiDialog").close();
-  clearProposals();
-  renderSource();
-  setStatus("已取消提案，未寫入任何變更。");
+  cancelProposals();
 });
 
 $("modeRenderBtn").addEventListener("click", () => setMode("render"));

@@ -120,16 +120,31 @@ var proposalSets = new ConcurrentDictionary<string, ProposalSet>();
 var previewSecret = RandomNumberGenerator.GetBytes(32);
 
 string ComputePreviewHash(ProposalSet set, string[] acceptedIds,
-                          Dictionary<string, int>? selections)
+                          Dictionary<string, int>? selections,
+                          Dictionary<string, string>? editedTexts)
 {
-    // 正規化輸入後算 HMAC：提案組、檔案基準雜湊、接受清單（排序）、候選選擇（排序）。
+    // 正規化輸入後算 HMAC：提案組、檔案基準雜湊、接受清單（排序）、
+    // 候選選擇（排序）、手動修改後文字（排序，逐處取 SHA-256 避免分隔字元混淆）。
+    // 修改後文字納入綁定：預覽後再改字、或套用時換內容，都會驗證失敗。
     var acceptedPart = string.Join(",", acceptedIds.OrderBy(x => x, StringComparer.Ordinal));
     var selectionPart = selections is null
         ? ""
         : string.Join(",", selections
             .OrderBy(kv => kv.Key, StringComparer.Ordinal)
             .Select(kv => $"{kv.Key}={kv.Value}"));
-    var payload = $"{set.Id}|{set.BaseHash}|{acceptedPart}|{selectionPart}";
+    var editedPart = editedTexts is null
+        ? ""
+        : string.Join(",", editedTexts
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv =>
+            {
+                var normalized = (kv.Value ?? "")
+                    .Replace("\r\n", "\n").Replace("\r", "\n");
+                var digest = Convert.ToHexString(
+                    SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
+                return $"{kv.Key}={normalized.Length}:{digest}";
+            }));
+    var payload = $"{set.Id}|{set.BaseHash}|{acceptedPart}|{selectionPart}|{editedPart}";
     using var hmac = new HMACSHA256(previewSecret);
     return Convert.ToHexString(
         hmac.ComputeHash(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
@@ -374,8 +389,13 @@ app.MapPost("/api/preview", (PreviewRequest request) =>
     var accepted = set.Changes
         .Where(c => request.AcceptedIds.Contains(c.Change.Id))
         .ToList();
+    // 手動修改後文字先驗證（只能改已接受 add/replace 的 newText），再定位套用。
+    var (effective, editError) =
+        ProposalService.ValidateEditedTexts(accepted, request.EditedTexts);
+    if (effective is null) return Results.BadRequest(new { error = editError });
+
     var (resolved, resolveError) =
-        ProposalService.ResolveSelections(accepted, request.Selections);
+        ProposalService.ResolveSelections(effective, request.Selections);
     if (resolved is null) return Results.BadRequest(new { error = resolveError });
 
     var (ok, error, newContent) = ProposalService.Apply(set.OriginalContent, resolved);
@@ -385,7 +405,8 @@ app.MapPost("/api/preview", (PreviewRequest request) =>
     {
         Diff = DiffService.Diff(set.OriginalContent, newContent!),
         PreviewHtml = Markdown.ToHtml(newContent!, markdownPipeline),
-        PreviewHash = ComputePreviewHash(set, request.AcceptedIds, request.Selections),
+        PreviewHash = ComputePreviewHash(
+            set, request.AcceptedIds, request.Selections, request.EditedTexts),
     });
 });
 
@@ -395,8 +416,10 @@ app.MapPost("/api/apply", async (ApplyRequest request) =>
     if (!proposalSets.TryGetValue(request.ProposalSetId, out var set))
         return Results.NotFound(new { error = "提案組不存在或已過期，請重新產生提案。" });
 
-    // P1-04：套用內容必須與預覽過的完全一致（HMAC 綁定），跳過預覽直接寫回會被拒。
-    var expected = ComputePreviewHash(set, request.AcceptedIds, request.Selections);
+    // P1-04：套用內容必須與預覽過的完全一致（HMAC 綁定，含手動修改後文字）。
+    // 前端一鍵確認會先呼叫 /api/preview 取得綁定值，不跳過這道檢查。
+    var expected = ComputePreviewHash(
+        set, request.AcceptedIds, request.Selections, request.EditedTexts);
     if (!CryptographicOperations.FixedTimeEquals(
             Encoding.UTF8.GetBytes(expected),
             Encoding.UTF8.GetBytes(request.PreviewHash ?? "")))
@@ -413,8 +436,13 @@ app.MapPost("/api/apply", async (ApplyRequest request) =>
     if (accepted.Count == 0)
         return Results.BadRequest(new { error = "沒有接受任何變更，不寫入。" });
 
+    // 手動修改後文字再驗證一次（不信任前端），才定位套用。
+    var (effective, editError) =
+        ProposalService.ValidateEditedTexts(accepted, request.EditedTexts);
+    if (effective is null) return Results.BadRequest(new { error = editError });
+
     var (resolved, resolveError) =
-        ProposalService.ResolveSelections(accepted, request.Selections);
+        ProposalService.ResolveSelections(effective, request.Selections);
     if (resolved is null) return Results.BadRequest(new { error = resolveError });
 
     var (ok, error, newContent) = ProposalService.Apply(set.OriginalContent, resolved);

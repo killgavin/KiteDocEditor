@@ -254,6 +254,71 @@ public static class ProposalService
     }
 
     /// <summary>
+    /// 驗證使用者在面板手動修改的新內容（editedTexts：提案 Id -> 修改後文字），
+    /// 回傳套上修改的已接受提案清單。安全邊界：
+    ///   - 只能改已接受、定位成功（ok/multiple）的 add/replace 提案的 newText；
+    ///     未知 Id、未接受、定位失敗、delete 型一律拒絕（delete 沒有新內容可改，
+    ///     不讓它悄悄變成 replace，要改請取消勾選後重新下指令）。
+    ///   - 目標原文、上下文、類型、分類、檔案路徑都不接受前端指定，
+    ///     仍以伺服器保存的提案為準，定位與原文核對不變。
+    ///   - 長度上限與模型提案相同（MaxNewTextLength），不可為空
+    ///     （改成空字串等於刪除，要求明確取消勾選），換行正規化為 LF。
+    /// 與原提案相同的文字視為未修改，直接沿用原提案。
+    /// 回傳 (有效提案清單, 錯誤訊息)。
+    /// </summary>
+    public static (IReadOnlyList<LocatedChange>? Effective, string? Error)
+        ValidateEditedTexts(
+            IReadOnlyList<LocatedChange> accepted,
+            Dictionary<string, string>? editedTexts)
+    {
+        if (editedTexts is null || editedTexts.Count == 0)
+            return (accepted, null);
+        if (editedTexts.Count > MaxChanges)
+            return (null, $"手動修改數量超過上限（{MaxChanges} 處），已拒絕。");
+
+        var byId = accepted.ToDictionary(c => c.Change.Id);
+        var replacements = new Dictionary<string, LocatedChange>();
+        foreach (var (id, rawText) in editedTexts)
+        {
+            if (!byId.TryGetValue(id, out var located))
+                return (null, $"手動修改指向不存在或未接受的提案「{id}」，已拒絕。");
+            var change = located.Change;
+            if (change.Type == "delete")
+                return (null,
+                    $"提案「{change.Title}」是刪除型，沒有新內容可修改；" +
+                    "若不想刪，請取消勾選後重新下指令。");
+            if (located.Status == "not-found")
+                return (null,
+                    $"提案「{change.Title}」定位失敗，無法修改後套用。");
+            if (rawText is null)
+                return (null, $"提案「{change.Title}」的修改後內容不可為 null。");
+
+            // 與模型提案相同的換行正規化，避免寫回 CRLF 檔案變成 CRCRLF。
+            var text = rawText.Replace("\r\n", "\n").Replace("\r", "\n");
+            if (text.Length > MaxNewTextLength)
+                return (null,
+                    $"提案「{change.Title}」修改後內容超過長度上限（{MaxNewTextLength} 字）。");
+            if (text.Length == 0)
+                return (null,
+                    $"提案「{change.Title}」修改後內容不可為空；" +
+                    "若不要這處變更，請取消勾選。");
+            if (text == change.NewText) continue; // 改回原樣，視為未修改
+
+            // record 的 with：複製一份只換 NewText，其餘欄位原封不動。
+            // VB.NET 對照：沒有對應語法，相當於逐欄複製到新物件再改一欄。
+            replacements[id] = located with
+            {
+                Change = change with { NewText = text },
+            };
+        }
+
+        var effective = accepted
+            .Select(c => replacements.TryGetValue(c.Change.Id, out var r) ? r : c)
+            .ToList();
+        return (effective, null);
+    }
+
+    /// <summary>
     /// 解析已接受提案的實際位置：ok 用定位位置；multiple 用使用者選的候選序號。
     /// selections：提案 Id -> 候選序號。回傳 (位置清單, 錯誤訊息)。
     /// </summary>

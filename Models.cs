@@ -153,19 +153,25 @@ public sealed record ProposalRequest(
 /// <summary>
 /// 預覽請求。Selections：multiple 提案的使用者選擇，
 /// 鍵是提案 Id、值是候選序號（第幾個候選位置）。
-/// VB.NET 對照：Dictionary(Of String, Integer)。
+/// EditedTexts：使用者在面板手動修改過的新內容，鍵是提案 Id、值是修改後文字。
+/// 只允許改 newText 本身，目標位置、類型、分類仍以伺服器提案為準，
+/// 且經 ProposalService.ValidateEditedTexts 驗證後才套用。
+/// VB.NET 對照：Dictionary(Of String, Integer) / Dictionary(Of String, String)。
 /// </summary>
 public sealed record PreviewRequest(
     string ProposalSetId, string[] AcceptedIds,
-    Dictionary<string, int>? Selections);
+    Dictionary<string, int>? Selections,
+    Dictionary<string, string>? EditedTexts = null);
 
 /// <summary>
 /// 套用請求。PreviewHash 是預覽時伺服器以 HMAC 算出的綁定值（P1-04）：
-/// 套用內容必須與預覽過的完全一致，否則拒絕，避免跳過預覽直接寫回。
+/// 套用內容（含手動修改後文字）必須與預覽過的完全一致，否則拒絕。
+/// 前端「一鍵確認」會先呼叫預覽取得 PreviewHash 再套用，不跳過綁定。
 /// </summary>
 public sealed record ApplyRequest(
     string ProposalSetId, string[] AcceptedIds,
-    Dictionary<string, int>? Selections, string PreviewHash);
+    Dictionary<string, int>? Selections, string PreviewHash,
+    Dictionary<string, string>? EditedTexts = null);
 
 public sealed record ModelSettingRequest(string Model);
 
