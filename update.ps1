@@ -17,14 +17,27 @@ if ($LASTEXITCODE -ne 0) { throw "git pull 失敗，請先處理後再執行更�
 Write-Host "2/4 停止排程 $taskName ..." -ForegroundColor Cyan
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $taskName
-    # 等 exe 程序真的結束，避免發佈時檔案被鎖住
-    $waited = 0
-    while ((Get-Process KiteDocEditor -ErrorAction SilentlyContinue) -and $waited -lt 15) {
-        Start-Sleep -Seconds 1
-        $waited++
-    }
 } else {
     Write-Host "找不到排程 $taskName，略過停止步驟。" -ForegroundColor Yellow
+}
+# Stop-ScheduledTask 只停排程的 PowerShell 包裝，子程序 exe 可能還活著鎖住檔案。
+# 直接結束 app 資料夾那支 exe（只殺這個路徑，不誤殺其他同名程序），等它真的消失才發佈。
+$appExe = Join-Path $appDir "KiteDocEditor.exe"
+$running = Get-Process KiteDocEditor -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $appExe }
+if ($running) {
+    Write-Host "服務 exe 還在執行，先結束它 ..." -ForegroundColor Yellow
+    $running | Stop-Process -Force
+}
+$waited = 0
+while ((Get-Process KiteDocEditor -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $appExe }) -and $waited -lt 15) {
+    Start-Sleep -Seconds 1
+    $waited++
+}
+if (Get-Process KiteDocEditor -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $appExe }) {
+    throw "服務 exe 無法結束（$appExe），請手動關閉後再執行更新。"
 }
 
 Write-Host "3/4 發佈到 $appDir ..." -ForegroundColor Cyan
