@@ -28,7 +28,9 @@ if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
 }
 
 Write-Host "3/4 發佈到 $appDir ..." -ForegroundColor Cyan
-dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o $appDir
+# OutputType=WinExe：發佈版 exe 不顯示終端機視窗（排程啟動完全隱藏）。
+# 代價是手動雙擊 exe 也看不到啟動訊息；要看 log 請用 dotnet run。
+dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:OutputType=WinExe -o $appDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失敗，服務尚未重新啟動，請修正後再執行。" }
 
 Write-Host "4/4 啟動排程 $taskName ..." -ForegroundColor Cyan

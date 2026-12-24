@@ -193,8 +193,10 @@ dotnet run
 
 ```powershell
 dotnet publish -c Release -r win-x64 --self-contained true `
-  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+  -p:PublishSingleFile=true -p:OutputType=WinExe
 ```
+
+- `-p:OutputType=WinExe`：發佈版 exe 不顯示終端機視窗，排程啟動完全隱藏；要看啟動 log 請用 `dotnet run`。日常更新直接跑 repo 的 `update.ps1` 即可。
 
 - 產出在 `bin\Release\net10.0\win-x64\publish\KiteDocEditor.exe`
 - `--self-contained` 表示 exe 內含 .NET 執行環境，RD-04 不需另外安裝 .NET
