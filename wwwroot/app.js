@@ -20,6 +20,9 @@
 // 原始碼模式可直接編輯全文：儲存走與 AI 寫回相同的安全路徑
 // （備份/外部修改偵測/編碼與換行保留）；AI 提案待確認時不可編輯，
 // 未儲存修改切換檔案/模式/登出會跳確認提醒。
+// 文件重新載入：工具列按鈕重讀目前檔案最新內容
+// （保留模式/捲動/摺疊）；提案待確認時停用，
+// 避免提案定位對到舊內容；讀取失敗保留目前畫面不清空。
 // ============================================================
 
 "use strict";
@@ -406,13 +409,39 @@ async function loadRecent() {
 
 // ---------- 開啟檔案 ----------
 
+// 重新載入鈕可用條件：已開啟檔案、沒有 AI 提案待確認。
+// 提案待確認時停用，避免重讀後提案定位對到舊內容；
+// 請先確認寫回或取消提案再重新載入。
+function updateReloadButton() {
+  const btn = $("reloadBtn");
+  let reason = "";
+  if (!state.filePath) reason = "請先開啟檔案";
+  else if (state.proposalSetId)
+    reason = "AI 提案待確認，請先確認或取消提案再重新載入";
+  btn.disabled = reason !== "";
+  btn.title = reason || "重新讀取目前檔案的最新內容";
+}
+
+// 重新載入目前檔案：外部修改後重讀最新內容。
+// 保留目前模式、捲動位置與摺疊狀態（loadFile 同檔案邏輯沿用）；
+// 編輯中有未儲存修改時 loadFile 會先跳確認，取消則不重讀。
+async function reloadCurrentFile() {
+  if (!state.filePath || state.proposalSetId) return;
+  const ok = await loadFile(state.fileRootId, state.filePath);
+  if (ok) setStatus("已重新載入檔案最新內容。", "ok");
+}
+
 async function loadFile(rootId, path) {
-  // 未儲存修改切換檔案先確認；確認捨棄才離開編輯模式。
-  if (!confirmDiscardEdit("切換檔案")) return;
-  exitEditMode();
   try {
+    // 先讀取成功才動目前畫面：檔案被外部刪除/改名時顯示錯誤，
+    // 目前文件內容、編輯中未儲存文字都保留，不清空。
     const file = await api(
       `/api/file?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent(path)}`);
+    // 未儲存修改切換/重新載入先確認；確認捨棄才離開編輯模式。
+    const sameTarget = state.fileRootId === rootId && state.filePath === path;
+    if (!confirmDiscardEdit(sameTarget ? "重新載入" : "切換檔案"))
+      return false;
+    exitEditMode();
     // 同一檔案重新載入（例如寫回後）保留閱讀位置；換檔案回到開頭。
     const sameFile = state.fileRootId === rootId && state.filePath === path;
     const keepDocScroll = sameFile ? $("docView").scrollTop : 0;
@@ -449,10 +478,13 @@ async function loadFile(rootId, path) {
     if (!file.writable) meta.append(`　⚠ ${file.writeBlockReason}`);
     $("encodingRow").hidden = file.encodingCertain;
     updateEditButton();
+    updateReloadButton();
     setStatus("");
     loadRecent().catch(() => {});
+    return true;
   } catch (err) {
     setStatus(err.message, "error");
+    return false;
   }
 }
 
@@ -598,6 +630,7 @@ function clearProposals() {
   showPanelView("proposals");
   updateApplyButton();
   updateEditButton(); // 提案結束後編輯鈕恢復（若檔案可寫）
+  updateReloadButton(); // 提案結束後重新載入鈕恢復
 }
 
 function invalidatePreview() {
@@ -657,6 +690,7 @@ async function sendInstruction() {
     state.accepted = new Set(
       data.changes.filter((c) => c.status !== "not-found").map((c) => c.id));
     updateEditButton(); // 提案待確認期間不可直接編輯（避免定位衝突）
+    updateReloadButton(); // 提案待確認期間不可重新載入（同上）
     $("proposalNote").textContent = data.note ? `AI 說明：${data.note}` : "";
 
     if (data.changes.length === 0) {
@@ -1067,6 +1101,7 @@ $("multiCancelBtn").addEventListener("click", () => {
 
 $("modeRenderBtn").addEventListener("click", () => setMode("render"));
 $("modeSourceBtn").addEventListener("click", () => setMode("source"));
+$("reloadBtn").addEventListener("click", reloadCurrentFile);
 function setMode(mode) {
   // 編輯中切換模式：有未儲存修改先確認捨棄；沒改過就直接離開編輯。
   if (state.editing && mode !== "source") {

@@ -42,6 +42,10 @@
         <span class="spacer"></span>
         <button id="modeRenderBtn" type="button" class="mode active">閱讀模式</button>
         <button id="modeSourceBtn" type="button" class="mode">原始碼模式</button>
+        <!-- 文件重新載入：重讀目前檔案最新內容（外部修改後用）。
+             AI 提案待確認時停用，避免提案定位對到舊內容。 -->
+        <button id="reloadBtn" type="button" disabled
+                title="請先開啟檔案">重新載入</button>
         <!-- 自動換行：閱讀/原始碼兩模式各自記住（localStorage 分開存），
              切換模式時勾選框顯示該模式的狀態。編輯區跟隨原始碼設定。 -->
         <label class="wrap-toggle" title="長行是否自動折行顯示（兩種模式各自記住）">
