@@ -65,6 +65,15 @@ button {
 button.primary { background: #1f883d; border-color: #1f883d; color: #fff; }
 button.mode.active { background: #0969da; border-color: #0969da; color: #fff; }
 
+/* 工具列圖示化：inline SVG（currentColor、stroke 風格一致，不用外部圖庫）。
+   桌機圖示＋完整文字；手機只留圖示（見下方 media query）。 */
+.toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn-icon { width: 18px; height: 18px; flex: none; }
+
 /* 自動換行勾選：與工具列按鈕同列，緊湊不佔高（手機亦然）。 */
 .wrap-toggle {
   display: inline-flex;
@@ -429,16 +438,25 @@ main {
   header h1 { font-size: 1rem; margin: 8px 0 4px; }
   .badge { font-size: 0.68rem; padding: 1px 6px; }
 
-  /* 工具列按鈕縮小，檔案欄/閱讀/原始碼/登出盡量同一列；
-     路徑移到按鈕列下方獨佔一列，小字任意斷行、最多約兩行。 */
-  .toolbar { gap: 6px; }
+  /* 工具列 A 圖示版（預設）：手機只顯示圖示、隱藏文字，省列寬；
+     觸控目標維持至少 40px 高。路徑移到按鈕列下方獨佔一列，
+     小字任意斷行、最多約兩行。 */
+  .toolbar { gap: 4px; }
   .toolbar button {
-    font-size: 0.85rem;
-    padding: 5px 9px;
-    min-height: 34px;
+    padding: 8px 4px;
+    min-width: 34px;
+    min-height: 40px;
+    justify-content: center;
   }
+  .toolbar .btn-text { display: none; }
+  .toolbar .btn-icon { width: 20px; height: 20px; }
   .toolbar .spacer { display: none; }
-  .wrap-toggle { font-size: 0.85rem; min-height: 34px; }
+  .wrap-toggle { min-height: 40px; gap: 2px; }
+  .wrap-toggle .btn-icon { width: 16px; height: 16px; }
+  .wrap-toggle input { width: 16px; height: 16px; }
+
+     不顯示圖示、改顯示兩字短名＋小字小 padding。切換成本：
+     只改 body class 一處（或把此段改成預設），HTML 不用動。 */
   #currentFile {
     order: 10;
     flex: 1 1 100%;
