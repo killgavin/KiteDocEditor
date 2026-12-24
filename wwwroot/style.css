@@ -54,6 +54,15 @@ header h1 { font-size: 1.25rem; margin: 16px 0 8px; }
 .spacer { flex: 1; }
 .meta { color: #57606a; font-size: 0.85rem; }
 
+/* 頂欄目前檔案：只顯示檔名本體（app.js 取 basename），固定最大寬度、
+   單行省略號，長檔名不撐開工具列。 */
+#currentFile {
+  max-width: 320px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 button {
   font: inherit;
   padding: 6px 12px;
@@ -384,6 +393,8 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 #appView.sidebar-hidden .layout { grid-template-columns: minmax(0, 1fr); }
 #appView.sidebar-hidden #sidebar { display: none; }
 #sidebar { min-height: 0; overflow-y: auto; padding-right: 2px; }
+/* 側欄狀態鏡像只在手機全屏側欄時顯示（見下方 media query）。 */
+#sidebarStatus { display: none; }
 
 /* 手機版面（max-width 800px）集中在檔尾，確保覆寫上方桌面規則。 */
 .side-panel {
@@ -403,9 +414,20 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
   background: none;
   padding: 6px 8px;
   border-radius: 6px;
-  word-break: break-all;
+  /* 長檔名單行省略號，不撐破側欄。 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .browse-item:hover { background: #f6f8fa; }
+/* 最近開啟：檔名為主、上一層資料夾小字輔助（同名檔可分辨），各自省略號。 */
+.recent-name, .recent-dir {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recent-dir { font-size: 0.78rem; color: #57606a; }
 .candidates { margin: 8px 0; }
 .candidate {
   display: block;
@@ -457,12 +479,14 @@ main {
 
      不顯示圖示、改顯示兩字短名＋小字小 padding。切換成本：
      只改 body class 一處（或把此段改成預設），HTML 不用動。 */
+  /* 檔名獨佔一列、單行省略號：只顯示檔名本體後通常一行放得下，
+     超長檔名截斷不折行，頂欄高度固定。 */
   #currentFile {
     order: 10;
     flex: 1 1 100%;
+    max-width: 100%;
     font-size: 12.5px;
     line-height: 1.35;
-    word-break: break-all;
   }
 
   /* 編碼/換行資訊一行小字；提示文字手機隱藏，太長省略。 */
@@ -476,17 +500,27 @@ main {
   .meta-hint { display: none; }
   #encodingRow { font-size: 12.5px; margin: 4px 0 0; }
 
-  /* 上下排列；側欄開啟時上限壓到 36dvh 自己捲，
-     文件區保留較大比例（側欄預設收起，app.js 處理）。 */
+  /* 手機側欄開啟＝全屏：佔滿頂欄以下全部高度與寬度，文件區與
+     底部指令輸入列隱藏，操作空間最大（Gavin 2026-12-24）。
+     頂欄保留，檔案欄按鈕可關閉側欄回到文件；選檔案開啟成功後
+     app.js 自動收起側欄。桌機維持側欄與文件並排，不受影響。
+     AI 提案浮動面板 z-index 在側欄之上，開側欄不會遺失提案。 */
   .layout { display: flex; flex-direction: column; gap: 0; }
-  #sidebar { flex: none; max-height: 36dvh; }
+  #sidebar { flex: 1 1 auto; min-height: 0; }
   main { flex: 1 1 auto; }
-  .side-panel { padding: 10px 12px; margin: 8px 0; }
-  .side-panel h2 { font-size: 0.95rem; margin: 2px 0 6px; }
-  .side-panel label { margin: 8px 0; font-size: 0.9rem; }
-  .side-panel input, .side-panel select { padding: 6px 8px; }
-  .browse { max-height: 18dvh; margin: 6px 0; }
-  .browse-item { padding: 5px 8px; font-size: 0.9rem; }
+  #appView:not(.sidebar-hidden) main,
+  #appView:not(.sidebar-hidden) footer { display: none; }
+  /* 全屏側欄時狀態鏡像顯示（文件區狀態列被隱藏，錯誤要看得到）。 */
+  #sidebarStatus { display: block; margin: 8px 0 0; }
+  #sidebarStatus:empty { display: none; }
+  .side-panel { padding: 12px 14px; margin: 10px 0; }
+  .side-panel h2 { font-size: 1rem; margin: 2px 0 6px; }
+  .side-panel label { margin: 10px 0; font-size: 0.95rem; }
+  .side-panel input, .side-panel select { padding: 8px; }
+  .side-panel button { min-height: 40px; }
+  /* 清單自己捲但給足高度；項目觸控目標至少 40px 高。 */
+  .browse { max-height: 42dvh; margin: 6px 0; }
+  .browse-item { padding: 8px; min-height: 40px; font-size: 0.95rem; }
   #browsePath { font-size: 12.5px; word-break: break-all; }
 
   /* 文件內文維持可讀大小，只收內距。 */

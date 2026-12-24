@@ -73,6 +73,8 @@ function applySidebarHidden(hidden) {
 
 $("sidebarToggleBtn").addEventListener("click", () => {
   const hidden = !$("appView").classList.contains("sidebar-hidden");
+  // 開側欄時清掉舊的狀態鏡像，避免看到上一個操作的訊息。
+  if (!hidden) $("sidebarStatus").textContent = "";
   applySidebarHidden(hidden);
   localStorage.setItem("kiteDocEditor.sidebarHidden", hidden ? "1" : "0");
 });
@@ -120,8 +122,6 @@ $("wrapToggle").addEventListener("change", (event) => {
 // 只處理文件最上層的標題；引用/清單裡的標題不摺疊。
 // 沒有標題（或標題底下沒內容）就不加控制，版面不變。
 
-let foldHeadingCount = 0;
-
 function headingLevel(el) {
   return /^H[1-6]$/.test(el.tagName) ? Number(el.tagName[1]) : 0;
 }
@@ -143,6 +143,7 @@ function setFolded(heading, folded) {
   btn.textContent = folded ? "▸" : "▾";
   btn.setAttribute("aria-expanded", String(!folded));
   heading.querySelector(".fold-hint").hidden = !folded;
+  updateFoldButtons(); // 手動逐段摺疊/展開後，合併按鈕標籤即時同步
 }
 
 function setupFoldSections(restoreKeys = new Set()) {
@@ -206,31 +207,45 @@ function setupFoldSections(restoreKeys = new Set()) {
   };
 
   process($("docView"));
-  foldHeadingCount =
-    $("docView").querySelectorAll(".fold-heading").length;
   updateFoldButtons();
 }
 
-// 全部摺疊/展開只在閱讀模式且文件有可摺疊標題時顯示。
+// 全部摺疊/展開合併成一顆，只在閱讀模式且文件有可摺疊標題時顯示。
+// 狀態邏輯：全部段落都已摺疊 → 按鈕顯示「全部展開」；
+// 否則（全部展開或只有部分摺疊）→ 顯示「全部摺疊」，
+// 因為此時使用者多半想一次收起。點擊就做按鈕上寫的動作。
 function updateFoldButtons() {
-  const show = state.mode === "render" && foldHeadingCount > 0;
-  $("foldAllBtn").hidden = !show;
-  $("expandAllBtn").hidden = !show;
+  const headings = $("docView").querySelectorAll(".fold-heading");
+  const show = state.mode === "render" && headings.length > 0;
+  const btn = $("foldToggleBtn");
+  btn.hidden = !show;
+  if (!show) return;
+  const allFolded =
+    [...headings].every((h) => h.classList.contains("folded"));
+  // 注意：SVG 元素設 .hidden 屬性無效，要用 toggleAttribute 切換。
+  $("foldAllIcon").toggleAttribute("hidden", allFolded);
+  $("expandAllIcon").toggleAttribute("hidden", !allFolded);
+  $("foldToggleText").textContent = allFolded ? "全部展開" : "全部摺疊";
+  btn.setAttribute("aria-label", allFolded ? "全部展開" : "全部摺疊");
 }
 
-$("foldAllBtn").addEventListener("click", () => {
-  for (const h of $("docView").querySelectorAll(".fold-heading"))
-    setFolded(h, true);
-});
-$("expandAllBtn").addEventListener("click", () => {
-  for (const h of $("docView").querySelectorAll(".fold-heading"))
-    setFolded(h, false);
+$("foldToggleBtn").addEventListener("click", () => {
+  const headings = $("docView").querySelectorAll(".fold-heading");
+  const allFolded =
+    [...headings].every((h) => h.classList.contains("folded"));
+  for (const h of headings) setFolded(h, !allFolded);
+  updateFoldButtons();
 });
 
 function setStatus(message, kind = "") {
   const el = $("status");
   el.textContent = message;
   el.className = "status " + kind;
+  // 手機側欄全屏時文件區連同狀態列隱藏，鏡像一份到側欄內才看得到錯誤；
+  // 桌機由 CSS 隱藏鏡像，不會重複顯示。
+  const side = $("sidebarStatus");
+  side.textContent = message;
+  side.className = "status " + kind;
 }
 
 function escapeHtml(text) {
@@ -364,7 +379,7 @@ async function browse(path) {
         : `📄 ${entry.name}`;
       btn.addEventListener("click", () => {
         if (entry.isDirectory) browse(entry.relativePath);
-        else loadFile(state.rootId, entry.relativePath);
+        else loadFile(state.rootId, entry.relativePath, { fromSidebar: true });
       });
       li.appendChild(btn);
       list.appendChild(li);
@@ -398,10 +413,22 @@ async function loadRecent() {
     const li = document.createElement("li");
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "browse-item";
-    btn.textContent = item.name;
-    btn.title = item.relativePath;
-    btn.addEventListener("click", () => loadFile(item.rootId, item.relativePath));
+    btn.className = "browse-item recent-item";
+    // 檔名為主、上一層資料夾小字輔助，同名檔案分辨得出；
+    // 不加 tooltip，過長由 CSS 省略號截斷。
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "recent-name";
+    nameSpan.textContent = item.name;
+    btn.appendChild(nameSpan);
+    const parts = item.relativePath.split(/[\\/]/);
+    if (parts.length > 1) {
+      const dirSpan = document.createElement("span");
+      dirSpan.className = "recent-dir";
+      dirSpan.textContent = parts[parts.length - 2];
+      btn.appendChild(dirSpan);
+    }
+    btn.addEventListener("click", () =>
+      loadFile(item.rootId, item.relativePath, { fromSidebar: true }));
     li.appendChild(btn);
     list.appendChild(li);
   }
@@ -418,8 +445,7 @@ function updateReloadButton() {
   if (!state.filePath) reason = "請先開啟檔案";
   else if (state.proposalSetId)
     reason = "AI 提案待確認，請先確認或取消提案再重新載入";
-  btn.disabled = reason !== "";
-  btn.title = reason || "重新讀取目前檔案的最新內容";
+  btn.disabled = reason !== ""; // 不顯示 tooltip，停用原因不另提示
 }
 
 // 重新載入目前檔案：外部修改後重讀最新內容。
@@ -431,7 +457,9 @@ async function reloadCurrentFile() {
   if (ok) setStatus("已重新載入檔案最新內容。", "ok");
 }
 
-async function loadFile(rootId, path) {
+// options.fromSidebar：從側欄清單點選開啟。手機側欄是全屏的，
+// 開啟成功後自動收起側欄回到文件；失敗或未儲存確認取消則留在側欄。
+async function loadFile(rootId, path, options = {}) {
   try {
     // 先讀取成功才動目前畫面：檔案被外部刪除/改名時顯示錯誤，
     // 目前文件內容、編輯中未儲存文字都保留，不清空。
@@ -457,7 +485,9 @@ async function loadFile(rootId, path) {
     // 編碼不確定時預設未確認：使用者動過確認選單後才可編輯儲存。
     state.encodingConfirmed = file.encodingCertain;
     clearProposals();
-    $("currentFile").textContent = path;
+    // 頂欄只顯示檔名本體，不顯示整條路徑（長路徑會撐開工具列）；
+    // 過長時 CSS 單行省略號截斷。完整路徑在側欄瀏覽位置看得到。
+    $("currentFile").textContent = path.split(/[\\/]/).pop();
     // 摺疊狀態不跨檔案記住；同檔案重新載入（寫回/儲存後）還原摺疊。
     // 切換閱讀/原始碼不重建 docView，摺疊自然保留。
     const restoreFoldKeys = sameFile ? captureFoldedKeys() : new Set();
@@ -481,6 +511,14 @@ async function loadFile(rootId, path) {
     updateReloadButton();
     setStatus("");
     loadRecent().catch(() => {});
+    // 手機從側欄選檔成功：自動收起全屏側欄，回到文件區。
+    // 桌機側欄與文件並排，不自動收起。狀態同步記 localStorage，
+    // 與手動按檔案欄按鈕一致。
+    if (options.fromSidebar &&
+        window.matchMedia("(max-width: 800px)").matches) {
+      applySidebarHidden(true);
+      localStorage.setItem("kiteDocEditor.sidebarHidden", "1");
+    }
     return true;
   } catch (err) {
     setStatus(err.message, "error");
@@ -1099,8 +1137,23 @@ $("multiCancelBtn").addEventListener("click", () => {
   cancelProposals();
 });
 
-$("modeRenderBtn").addEventListener("click", () => setMode("render"));
-$("modeSourceBtn").addEventListener("click", () => setMode("source"));
+// 模式切換合併成一顆按鈕：顯示目前模式，點擊切到另一模式。
+$("modeToggleBtn").addEventListener("click", () =>
+  setMode(state.mode === "render" ? "source" : "render"));
+
+// 同步模式按鈕外觀：圖示＋文字顯示「目前模式」，
+// aria-label 寫明點擊後切到哪個模式，避免把狀態誤認成動作（不顯示 tooltip）。
+function updateModeButton() {
+  const isRender = state.mode === "render";
+  $("modeRenderIcon").toggleAttribute("hidden", !isRender);
+  $("modeSourceIcon").toggleAttribute("hidden", isRender);
+  $("modeToggleText").textContent = isRender ? "閱讀模式" : "原始碼模式";
+  const label = isRender
+    ? "目前是閱讀模式，點擊切換為原始碼模式"
+    : "目前是原始碼模式，點擊切換為閱讀模式";
+  $("modeToggleBtn").setAttribute("aria-label", label);
+}
+updateModeButton(); // 初始外觀與 state.mode 同步
 $("reloadBtn").addEventListener("click", reloadCurrentFile);
 function setMode(mode) {
   // 編輯中切換模式：有未儲存修改先確認捨棄；沒改過就直接離開編輯。
@@ -1112,8 +1165,7 @@ function setMode(mode) {
   $("docView").hidden = mode !== "render";
   $("sourceView").hidden = mode !== "source" || state.editing;
   $("sourceEditor").hidden = !state.editing;
-  $("modeRenderBtn").classList.toggle("active", mode === "render");
-  $("modeSourceBtn").classList.toggle("active", mode === "source");
+  updateModeButton(); // 合併按鈕改顯示目前模式（active 底色常駐）
   applyWrapState(); // 勾選框改顯示這個模式記住的換行狀態
   updateFoldButtons(); // 全部摺疊/展開只在閱讀模式顯示
   updateEditButton();
@@ -1136,7 +1188,7 @@ function confirmDiscardEdit(action) {
 }
 
 // 編輯鈕可用條件：原始碼模式、已開檔案、檔案可寫（混合換行等擋下）、
-// 編碼已確認、沒有 AI 提案待確認。不可用時 title 說明原因。
+// 編碼已確認、沒有 AI 提案待確認。不可用原因存 dataset 供狀態訊息用。
 function updateEditButton() {
   const btn = $("editBtn");
   btn.hidden = state.mode !== "source" || state.editing;
@@ -1154,14 +1206,14 @@ function updateEditButton() {
   else if (!state.writable && state.encodingCertain)
     reason = state.writeBlockReason || "此檔案不可寫入";
   btn.disabled = reason !== "";
-  btn.title = reason || "直接編輯文件原始碼";
+  btn.dataset.reason = reason; // 停用原因存 dataset 供狀態訊息用，不顯示 tooltip
   // 編輯中停用 AI 送出，避免提案定位與未儲存內容衝突。
   if (state.editing) $("sendBtn").disabled = true;
 }
 
 function enterEditMode() {
   if ($("editBtn").disabled) {
-    setStatus($("editBtn").title, "error");
+    setStatus($("editBtn").dataset.reason || "目前不可編輯", "error");
     return;
   }
   state.editing = true;

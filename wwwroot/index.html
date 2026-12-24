@@ -6,7 +6,8 @@
   提案/diff 是可拖移的浮動面板，蓋在本文上；本文不縮小、不捲動，
   捲到哪就停在哪。面板標題列可拖、右上角可收合，位置記 localStorage。
   左側欄整體可隱藏/開啟（狀態記在 localStorage），區塊不做獨立收合。
-  手機寬度時改為上下排列，側欄預設收起。
+  手機寬度時側欄預設收起；開啟時全屏佔滿、文件區與指令列隱藏，
+  選檔案成功後自動收起（桌機維持並排）。
 -->
 <html lang="zh-Hant">
 <head>
@@ -37,32 +38,33 @@
       <h1>KiteDocEditor <span class="badge">階段二</span></h1>
       <div class="toolbar">
         <!-- 工具列圖示化（2026-12-24）：桌機圖示＋完整文字；
-             手機（≤800px）只顯示圖示省空間，title/aria-label 保留中文全名。
+             手機（≤800px）只顯示圖示省空間，不顯示 tooltip，aria-label 保留中文全名。
              -->
-        <button id="sidebarToggleBtn" type="button" aria-expanded="true" title="顯示/隱藏左側檔案欄" aria-label="檔案欄"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg><span class="btn-text">檔案欄</span></button>
+        <button id="sidebarToggleBtn" type="button" aria-expanded="true" aria-label="檔案欄"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg><span class="btn-text">檔案欄</span></button>
         <span id="currentFile" class="meta">尚未開啟檔案</span>
         <span class="spacer"></span>
-        <button id="modeRenderBtn" type="button" class="mode active" title="閱讀模式" aria-label="閱讀模式"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg><span class="btn-text">閱讀模式</span></button>
-        <button id="modeSourceBtn" type="button" class="mode" title="原始碼模式" aria-label="原始碼模式"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg><span class="btn-text">原始碼模式</span></button>
+        <!-- 模式切換合併成一顆：顯示「目前模式」的圖示＋文字，點擊切到另一模式；
+             aria-label 寫明目前模式與點擊後切到哪，避免搞混狀態與動作。 -->
+        <button id="modeToggleBtn" type="button" class="mode active" aria-label="目前是閱讀模式，點擊切換為原始碼模式"><svg id="modeRenderIcon" class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg><svg id="modeSourceIcon" class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg><span class="btn-text" id="modeToggleText">閱讀模式</span></button>
         <!-- 文件重新載入：重讀目前檔案最新內容（外部修改後用）。
              AI 提案待確認時停用，避免提案定位對到舊內容。 -->
-        <button id="reloadBtn" type="button" disabled title="請先開啟檔案" aria-label="重新載入"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span class="btn-text">重新載入</span></button>
+        <button id="reloadBtn" type="button" disabled aria-label="重新載入"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span class="btn-text">重新載入</span></button>
         <!-- 自動換行：閱讀/原始碼兩模式各自記住（localStorage 分開存），
              切換模式時勾選框顯示該模式的狀態。編輯區跟隨原始碼設定。 -->
-        <label class="wrap-toggle" title="自動換行：長行是否自動折行顯示（兩種模式各自記住）">
+        <label class="wrap-toggle">
           <input id="wrapToggle" type="checkbox" checked aria-label="自動換行"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18"/><path d="M3 12h13a3 3 0 0 1 0 6H9"/><polyline points="12 15 9 18 12 21"/></svg><span class="btn-text">自動換行</span>
         </label>
         <!-- 閱讀模式摺疊段落：點標題或箭頭摺疊該段；
-             全部摺疊/展開只在閱讀模式且文件有標題時顯示。 -->
-        <button id="foldAllBtn" type="button" hidden title="摺疊閱讀模式所有標題段落" aria-label="全部摺疊"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg><span class="btn-text">全部摺疊</span></button>
-        <button id="expandAllBtn" type="button" hidden title="展開閱讀模式所有標題段落" aria-label="全部展開"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="7 6 12 11 17 6"/><polyline points="7 13 12 18 17 13"/></svg><span class="btn-text">全部展開</span></button>
+             全部摺疊/展開合併成一顆，只在閱讀模式且文件有標題時顯示：
+             全部已摺疊時顯示「全部展開」，否則顯示「全部摺疊」（app.js 同步）。 -->
+        <button id="foldToggleBtn" type="button" hidden aria-label="全部摺疊"><svg id="foldAllIcon" class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg><svg id="expandAllIcon" class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><polyline points="7 6 12 11 17 6"/><polyline points="7 13 12 18 17 13"/></svg><span class="btn-text" id="foldToggleText">全部摺疊</span></button>
         <!-- 原始碼模式直接編輯：編輯鈕只在原始碼模式顯示；
              編輯中改顯示儲存/取消。AI 提案待確認時編輯鈕停用。 -->
-        <button id="editBtn" type="button" hidden title="直接編輯文件原始碼" aria-label="編輯"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg><span class="btn-text">編輯</span></button>
-        <button id="saveEditBtn" type="button" class="primary" hidden title="儲存修改回檔案" aria-label="儲存"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg><span class="btn-text">儲存</span></button>
-        <button id="cancelEditBtn" type="button" hidden title="取消編輯，不寫入檔案" aria-label="取消"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span class="btn-text">取消</span></button>
+        <button id="editBtn" type="button" hidden aria-label="編輯"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg><span class="btn-text">編輯</span></button>
+        <button id="saveEditBtn" type="button" class="primary" hidden aria-label="儲存"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg><span class="btn-text">儲存</span></button>
+        <button id="cancelEditBtn" type="button" hidden aria-label="取消"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span class="btn-text">取消</span></button>
         <span id="editDirty" class="meta" hidden>（未儲存）</span>
-        <button id="logoutBtn" type="button" title="登出" aria-label="登出"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg><span class="btn-text">登出</span></button>
+        <button id="logoutBtn" type="button" aria-label="登出"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg><span class="btn-text">登出</span></button>
       </div>
       <p id="fileMeta" class="meta"></p>
       <p id="encodingRow" class="meta" hidden>
@@ -77,6 +79,9 @@
 
     <div class="layout">
       <aside id="sidebar">
+        <!-- 手機側欄全屏時文件區（連同狀態列）隱藏，錯誤訊息鏡像到這裡才看得到；
+             桌機並排時不顯示，避免與文件區狀態列重複。 -->
+        <p id="sidebarStatus" class="status" role="status"></p>
         <section class="side-panel">
           <h2>檔案瀏覽</h2>
           <div class="toolbar">
