@@ -158,7 +158,8 @@ public sealed record ProposalRequest(
 
 /// <summary>
 /// 預覽請求。Selections：multiple 提案的使用者選擇，
-/// 鍵是提案 Id、值是候選序號（第幾個候選位置）。
+/// 鍵是提案 Id、值是候選序號（第幾個候選位置）；
+/// 值 -1 是約定值「全部候選都套用」（見 ProposalService.SelectAllCandidates）。
 /// EditedTexts：使用者在面板手動修改過的新內容，鍵是提案 Id、值是修改後文字。
 /// 只允許改 newText 本身，目標位置、類型、分類仍以伺服器提案為準，
 /// 且經 ProposalService.ValidateEditedTexts 驗證後才套用。

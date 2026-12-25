@@ -202,6 +202,50 @@ public static class ProposalService
     }
 
     /// <summary>
+    /// 合併完全相同的提案：type/targetText/newText/category 都一樣就併成一筆。
+    /// AI 常為「同一文字出現多處、全部要改」逐處各開一筆相同提案，
+    /// 使用者逐筆選位置不但麻煩，還會撞上重疊檢查；合併後只剩一筆，
+    /// 定位成 multiple 時使用者可選單一處或「全部套用」（selection = -1）。
+    /// 保留第一筆的標題/上下文，reason 註明合併筆數。
+    /// VB.NET 對照：相當於用 Dictionary 以複合鍵分組後取每組第一筆。
+    /// </summary>
+    public static IReadOnlyList<ChangeProposal> MergeDuplicates(
+        IReadOnlyList<ChangeProposal> changes)
+    {
+        var merged = new List<ChangeProposal>();
+        var indexByKey = new Dictionary<(string, string, string, string), int>();
+        var counts = new List<int>();
+        foreach (var change in changes)
+        {
+            var key = (change.Type, change.TargetText, change.NewText, change.Category);
+            if (indexByKey.TryGetValue(key, out var at))
+            {
+                counts[at]++;
+            }
+            else
+            {
+                indexByKey[key] = merged.Count;
+                merged.Add(change);
+                counts.Add(1);
+            }
+        }
+
+        for (var i = 0; i < merged.Count; i++)
+        {
+            if (counts[i] < 2) continue;
+            var note = $"（AI 原本提出 {counts[i]} 筆相同提案，已合併為一筆；" +
+                       "目標出現多處時可選「全部套用」。）";
+            merged[i] = merged[i] with
+            {
+                Reason = merged[i].Reason.Length > 0
+                    ? merged[i].Reason + note
+                    : note,
+            };
+        }
+        return merged;
+    }
+
+    /// <summary>
     /// 定位驗證：在原文中找 TargetText，並用上下文確認是哪一處。
     /// 找不到回 "not-found"；出現多次回 "multiple"＋候選位置，
     /// 讓使用者選擇，伺服器不自行猜測（P1-04）。
@@ -335,9 +379,15 @@ public static class ProposalService
     }
 
     /// <summary>
-    /// 解析已接受提案的實際位置：ok 用定位位置；multiple 用使用者選的候選序號。
-    /// selections：提案 Id -> 候選序號。回傳 (位置清單, 錯誤訊息)。
+    /// 解析已接受提案的實際位置：ok 用定位位置；multiple 用使用者選的候選序號，
+    /// 序號 -1 是約定值「全部候選都套用」（同一文字多處全部要改時用），
+    /// 展開成每個候選位置各一筆。selections：提案 Id -> 候選序號（或 -1）。
+    /// 此選擇會進 previewHash 綁定（見 Program.ComputePreviewHash），
+    /// 預覽後改選單一處/全部、或套用時竄改，都會驗證失敗。
+    /// 回傳 (位置清單, 錯誤訊息)。
     /// </summary>
+    public const int SelectAllCandidates = -1;
+
     public static (IReadOnlyList<(LocatedChange Located, int Index)>? Resolved, string? Error)
         ResolveSelections(
             IReadOnlyList<LocatedChange> accepted,
@@ -354,12 +404,22 @@ public static class ProposalService
                 case "multiple":
                     if (selections is null ||
                         !selections.TryGetValue(located.Change.Id, out var pick) ||
-                        pick < 0 || pick >= located.Candidates.Count)
+                        pick < SelectAllCandidates || pick >= located.Candidates.Count)
                     {
                         return (null,
-                            $"提案「{located.Change.Title}」有多個候選位置，請先選擇要改哪一處。");
+                            $"提案「{located.Change.Title}」有多個候選位置，" +
+                            "請先選擇要改哪一處，或選「全部套用」。");
                     }
-                    resolved.Add((located, located.Candidates[pick]));
+                    if (pick == SelectAllCandidates)
+                    {
+                        // 全部套用：每個候選位置各展開一筆，Apply 由後往前套用。
+                        foreach (var candidate in located.Candidates)
+                            resolved.Add((located, candidate));
+                    }
+                    else
+                    {
+                        resolved.Add((located, located.Candidates[pick]));
+                    }
                     break;
                 default:
                     return (null,
@@ -387,7 +447,9 @@ public static class ProposalService
         {
             if (ranges[i].Start < ranges[i - 1].End)
                 return (false,
-                    $"提案「{ranges[i - 1].Title}」與「{ranges[i].Title}」範圍重疊，無法同時套用。",
+                    $"提案「{ranges[i - 1].Title}」與「{ranges[i].Title}」範圍重疊，" +
+                    "無法同時套用（例如一筆選了「全部套用」涵蓋另一筆的位置）。" +
+                    "請取消勾選其中一筆後再試。",
                     null);
         }
 

@@ -124,7 +124,7 @@ string ComputePreviewHash(ProposalSet set, string[] acceptedIds,
                           Dictionary<string, string>? editedTexts)
 {
     // 正規化輸入後算 HMAC：提案組、檔案基準雜湊、接受清單（排序）、
-    // 候選選擇（排序）、手動修改後文字（排序，逐處取 SHA-256 避免分隔字元混淆）。
+    // 候選選擇（排序，含 -1「全部套用」約定值）、手動修改後文字（排序，逐處取 SHA-256 避免分隔字元混淆）。
     // 修改後文字納入綁定：預覽後再改字、或套用時換內容，都會驗證失敗。
     var acceptedPart = string.Join(",", acceptedIds.OrderBy(x => x, StringComparer.Ordinal));
     var selectionPart = selections is null
@@ -360,7 +360,9 @@ app.MapPost("/api/proposals", async (ProposalRequest request) =>
     var (changes, note, validationError) = ProposalService.ValidateModelJson(proposalJson);
     if (changes is null) return Results.BadRequest(new { error = validationError });
 
-    var located = changes
+    // 完全相同的提案先合併成一筆（AI 為多處相同文字逐處開提案時），
+    // 使用者選「全部套用」即可一次改完，不必逐筆選位置撞重疊檢查。
+    var located = ProposalService.MergeDuplicates(changes)
         .Select(change => ProposalService.Locate(file.Content, change))
         .ToList();
 
@@ -490,7 +492,8 @@ app.MapPost("/api/apply", async (ApplyRequest request) =>
     proposalSets.TryRemove(set.Id, out _);
     return Results.Ok(new
     {
-        AppliedCount = accepted.Count,
+        // 以實際套用位置數計（選「全部套用」的一筆提案可能涵蓋多處）。
+        AppliedCount = resolved.Count,
         BackupName = backupName,
         NewHash = newHash,
     });

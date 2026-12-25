@@ -543,17 +543,22 @@ function renderSource() {
   const marks = [];
   for (const change of state.changes) {
     if (change.status === "not-found") continue;
-    let index;
     if (change.status === "multiple") {
       const pick = state.selections[change.id];
       if (pick === undefined) continue; // 還沒選候選就不標記
       // 前端沒有候選的絕對位置，用第 pick 次出現來對應（僅供顯示）。
-      index = nthIndexOf(state.content, change.targetText, pick);
+      // pick = -1 是「全部套用」約定值：全部候選處都標記。
+      const ordinals = pick === -1
+        ? change.candidates.map((c) => c.ordinal)
+        : [pick];
+      for (const ordinal of ordinals) {
+        const index = nthIndexOf(state.content, change.targetText, ordinal);
+        if (index >= 0) marks.push({ change, index });
+      }
     } else {
-      index = state.content.indexOf(change.targetText);
+      const index = state.content.indexOf(change.targetText);
+      if (index >= 0) marks.push({ change, index });
     }
-    if (index < 0) continue;
-    marks.push({ change, index });
   }
   marks.sort((a, b) => a.index - b.index);
 
@@ -961,10 +966,10 @@ function renderChangeList() {
       ? "（定位失敗：找不到目標原文，無法套用）"
       : change.contextMismatch
         ? change.status === "multiple"
-          ? "（AI 附的上下文與原文對不上，目標原文出現多次，請確認並選擇要改哪一處）"
+          ? "（AI 附的上下文與原文對不上，目標原文出現多次，請確認並選擇要改哪一處，或選「全部套用」）"
           : "（AI 附的上下文與原文對不上，已用目標原文定位，請確認位置）"
         : change.status === "multiple"
-          ? "（目標原文出現多次，請選擇要改哪一處）"
+          ? "（目標原文出現多次，請選擇要改哪一處，或選「全部套用」）"
           : "";
 
     li.innerHTML = `
@@ -1015,9 +1020,26 @@ function renderChangeList() {
     }
 
     // multiple：候選位置單選清單（P1-04 使用者選擇，伺服器不猜）。
+    // 第一項是「全部 N 處都套用」（selection 約定值 -1，後端展開全部候選），
+    // 同一文字多處全部要改時選它，不必逐處處理。
     if (change.status === "multiple") {
       const box = document.createElement("div");
       box.className = "candidates";
+      const allLabel = document.createElement("label");
+      allLabel.className = "candidate candidate-all";
+      const allRadio = document.createElement("input");
+      allRadio.type = "radio";
+      allRadio.name = `candidate-${change.id}`;
+      allRadio.checked = state.selections[change.id] === -1;
+      allRadio.addEventListener("change", () => {
+        state.selections[change.id] = -1;
+        invalidatePreview();
+        renderSource();
+      });
+      allLabel.appendChild(allRadio);
+      allLabel.appendChild(document.createTextNode(
+        ` 全部 ${change.candidates.length} 處都套用`));
+      box.appendChild(allLabel);
       change.candidates.forEach((candidate) => {
         const label = document.createElement("label");
         label.className = "candidate";

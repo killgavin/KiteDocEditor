@@ -449,6 +449,8 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
   margin-bottom: 6px;
   word-break: break-word;
 }
+/* 「全部 N 處都套用」選項：粗體＋較深底色，與逐處候選區隔。 */
+.candidate-all { font-weight: bold; background: #fff1a8; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* main 是直向 flex：文件區伸縮、狀態列固定底部（提案面板是浮動的，不佔版面）。 */

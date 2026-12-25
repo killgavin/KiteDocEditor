@@ -194,6 +194,8 @@ public static class LlmService
         - delete：targetText 是要刪除的原文（含必要的換行），newText 必須為空字串。
         - add：targetText 是錨點原文，新內容插入在錨點之後，newText 以換行開頭銜接。
         targetText 盡量短而唯一；不要把整段文件塞進 targetText。
+        同一文字在文件多處出現、且每一處都要改時，只開一筆提案即可，
+        不要為每一處各開一筆相同提案——使用者檢視時可選擇「全部套用」一次改完。
 
         輸出格式：只輸出一個 JSON 物件，不要加說明文字或 markdown 圍欄：
         {
