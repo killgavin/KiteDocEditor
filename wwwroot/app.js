@@ -955,11 +955,17 @@ function renderChangeList() {
     const isAccepted = state.accepted.has(change.id);
     if (!isAccepted) li.classList.add("rejected");
 
-    const statusNote = change.status === "ok"
-      ? ""
-      : change.status === "not-found"
-        ? "（定位失敗：找不到目標原文，無法套用）"
-        : "（目標原文出現多次，請選擇要改哪一處）";
+    // contextMismatch：AI 附的上下文與原文對不上，已退回用目標原文定位，
+    // 要提醒使用者確認位置（多處時仍由使用者選，程式不猜）。
+    const statusNote = change.status === "not-found"
+      ? "（定位失敗：找不到目標原文，無法套用）"
+      : change.contextMismatch
+        ? change.status === "multiple"
+          ? "（AI 附的上下文與原文對不上，目標原文出現多次，請確認並選擇要改哪一處）"
+          : "（AI 附的上下文與原文對不上，已用目標原文定位，請確認位置）"
+        : change.status === "multiple"
+          ? "（目標原文出現多次，請選擇要改哪一處）"
+          : "";
 
     li.innerHTML = `
       <label>

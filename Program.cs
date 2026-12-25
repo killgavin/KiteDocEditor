@@ -393,6 +393,8 @@ app.MapPost("/api/proposals", async (ProposalRequest request) =>
             c.Change.TargetText,
             c.Change.NewText,
             c.Status,
+            // true＝AI 上下文對不上、退回目標原文定位，前端提醒使用者確認位置。
+            c.ContextMismatch,
             // multiple 時候選位置與前後文片段，讓使用者選要改哪一處。
             Candidates = c.Candidates.Select((idx, ordinal) => new
             {

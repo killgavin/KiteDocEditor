@@ -72,6 +72,12 @@ public sealed record LocatedChange
     /// 伺服器不自行猜測。
     /// </summary>
     public IReadOnlyList<int> Candidates { get; init; } = Array.Empty<int>();
+
+    /// <summary>
+    /// true 表示 AI 附的上下文與原文對不上，定位是退回只用目標原文找到的。
+    /// 前端要提醒使用者確認位置（多處時仍由使用者選，不猜測）。
+    /// </summary>
+    public bool ContextMismatch { get; init; }
 }
 
 /// <summary>讀檔結果：內容（已正規化為 LF 換行）＋寫回時要保留的格式資訊。</summary>

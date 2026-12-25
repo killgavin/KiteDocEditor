@@ -188,6 +188,8 @@ public static class LlmService
 
         定位方式：每處提案用 targetText（目標原文，必須與文件逐字相同）定位，
         並附 contextBefore / contextAfter（目標前後各一小段原文）幫助分辨重複段落。
+        contextBefore / contextAfter 必須逐字複製文件原文，包含空白與換行，
+        不可改寫、縮寫或自行編造；不確定原文長什麼樣就留空字串，不要猜。
         - replace：targetText 是要被取代的原文，newText 是新內容。
         - delete：targetText 是要刪除的原文（含必要的換行），newText 必須為空字串。
         - add：targetText 是錨點原文，新內容插入在錨點之後，newText 以換行開頭銜接。

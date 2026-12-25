@@ -203,32 +203,48 @@ public static class ProposalService
 
     /// <summary>
     /// 定位驗證：在原文中找 TargetText，並用上下文確認是哪一處。
-    /// 找不到回 "not-found"；符合上下文的出現多次回 "multiple"＋候選位置，
+    /// 找不到回 "not-found"；出現多次回 "multiple"＋候選位置，
     /// 讓使用者選擇，伺服器不自行猜測（P1-04）。
+    /// 兩段定位：先用上下文過濾；上下文只要有一字不符（空白/換行/AI 自創），
+    /// 過濾結果會變 0，但目標原文明明存在——此時退回只用 TargetText 本身定位
+    /// （1 處 ok、多處 multiple 讓使用者選），並標 ContextMismatch 提醒確認。
+    /// TargetText 本身找不到才是 not-found。
     /// </summary>
     public static LocatedChange Locate(string content, ChangeProposal change)
     {
-        var matches = new List<int>();
+        var allMatches = new List<int>();
+        var contextMatches = new List<int>();
         var searchFrom = 0;
         while (searchFrom <= content.Length - change.TargetText.Length)
         {
             var idx = content.IndexOf(change.TargetText, searchFrom, StringComparison.Ordinal);
             if (idx < 0) break;
+            allMatches.Add(idx);
             if (ContextMatches(content, idx, change))
-                matches.Add(idx);
+                contextMatches.Add(idx);
             searchFrom = idx + 1;
-            if (matches.Count > 20) break; // 候選太多就截斷，避免回傳爆炸
+            if (allMatches.Count > 20) break; // 候選太多就截斷，避免回傳爆炸
         }
+
+        // 上下文過濾有結果就用它（優先縮小候選）；為 0 才退回目標原文定位。
+        var contextMismatch = contextMatches.Count == 0 && allMatches.Count > 0 &&
+            (change.ContextBefore.Length > 0 || change.ContextAfter.Length > 0);
+        var matches = contextMatches.Count > 0 ? contextMatches : allMatches;
 
         return matches.Count switch
         {
-            1 => new LocatedChange { Change = change, Status = "ok", Index = matches[0] },
+            1 => new LocatedChange
+            {
+                Change = change, Status = "ok", Index = matches[0],
+                ContextMismatch = contextMismatch,
+            },
             0 => new LocatedChange { Change = change, Status = "not-found" },
             _ => new LocatedChange
             {
                 Change = change,
                 Status = "multiple",
                 Candidates = matches,
+                ContextMismatch = contextMismatch,
             },
         };
     }
