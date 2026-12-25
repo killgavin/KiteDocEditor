@@ -773,7 +773,25 @@ function showMultiDialog(data) {
     }
     for (const c of items) {
       const li = document.createElement("li");
-      li.textContent = `${c.title}${c.category === "typo" ? "（錯字修正）" : ""}`;
+      // 對話框內直接給 checkbox 逐處勾選（與提案面板同一份 accepted 集合），
+      // 不必等進面板才能選；取消勾選的進面板後也維持未勾選。
+      const label = document.createElement("label");
+      label.className = "multi-item";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = state.accepted.has(c.id);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) state.accepted.add(c.id);
+        else state.accepted.delete(c.id);
+        li.classList.toggle("rejected", !checkbox.checked);
+        updateSummary();
+        renderSource();
+      });
+      li.classList.toggle("rejected", !checkbox.checked);
+      label.appendChild(checkbox);
+      label.appendChild(document.createTextNode(
+        ` ${c.title}${c.category === "typo" ? "（錯字修正）" : ""}`));
+      li.appendChild(label);
       ul.appendChild(li);
     }
   };

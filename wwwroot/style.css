@@ -271,6 +271,16 @@ section { margin: 16px 0; }
 #changeList li.replace { border-left-color: #d4a72c; }
 #changeList li.typo   { border-left-color: #8250df; }
 #changeList li.rejected { opacity: 0.55; }
+/* 提案勾選框放大，滑鼠/手指都好點；標題文字也可點（label 包覆）。 */
+#changeList input[type="checkbox"],
+#multiDialog input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  vertical-align: -4px;
+  cursor: pointer;
+}
+#multiDialog li.rejected { opacity: 0.55; }
+#multiDialog .multi-item { cursor: pointer; }
 #changeList .reason { color: #57606a; font-size: 0.9rem; }
 #changeList .snippet {
   font-family: Consolas, monospace;
