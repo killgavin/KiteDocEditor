@@ -364,6 +364,8 @@ async function browse(path) {
       `/api/browse?rootId=${encodeURIComponent(state.rootId)}&path=${encodeURIComponent(path)}`);
     state.browsePath = path;
     $("browsePath").textContent = path ? `/${path}` : "（根目錄）";
+    // 路徑列過長會被截斷，tooltip 顯示完整路徑（工具列不加，僅檔案瀏覽區）。
+    $("browsePath").title = path ? `/${path}` : "（根目錄）";
     const list = $("browseList");
     list.innerHTML = "";
     if (data.entries.length === 0) {
@@ -377,6 +379,8 @@ async function browse(path) {
       btn.textContent = entry.isDirectory
         ? `📁 ${entry.name}`
         : `📄 ${entry.name}`;
+      // 名稱過長被省略號截斷時，tooltip 顯示完整名稱；一律設定，做法簡單一致。
+      btn.title = entry.name;
       btn.addEventListener("click", () => {
         if (entry.isDirectory) browse(entry.relativePath);
         else loadFile(state.rootId, entry.relativePath, { fromSidebar: true });
@@ -415,7 +419,8 @@ async function loadRecent() {
     btn.type = "button";
     btn.className = "browse-item recent-item";
     // 檔名為主、上一層資料夾小字輔助，同名檔案分辨得出；
-    // 不加 tooltip，過長由 CSS 省略號截斷。
+    // tooltip 顯示完整路徑，過長名稱看得到全貌。
+    btn.title = item.relativePath;
     const nameSpan = document.createElement("span");
     nameSpan.className = "recent-name";
     nameSpan.textContent = item.name;
