@@ -23,6 +23,12 @@
 // 文件重新載入：工具列按鈕重讀目前檔案最新內容
 // （保留模式/捲動/摺疊）；提案待確認時停用，
 // 避免提案定位對到舊內容；讀取失敗保留目前畫面不清空。
+// 多檔案頁籤：最多 4 個、一次編輯一個；每頁籤快取檔案資料與
+// 模式/捲動/摺疊狀態，切換不重讀（外部變更用重新載入）。
+// 編輯未儲存切換/關閉頁籤先自動儲存，失敗停在原頁籤；
+// AI 提案待確認期間鎖定切換/開新檔/關目前頁籤。
+// 頁籤清單（rootId+相對路徑）記 localStorage，重開還原並重讀，
+// 讀不到的跳過提示；不還原未儲存編輯與提案。
 // ============================================================
 
 "use strict";
@@ -48,6 +54,8 @@ const state = {
   selections: {},        // multiple 提案的候選選擇 {changeId: ordinal}
   editedTexts: {},       // 面板手動修改後的新內容 {changeId: 文字}，與原提案不同才記
   previewHash: null,     // 預覽綁定值，勾選/編輯變更後失效
+  tabs: [],              // 開啟的檔案頁籤（上限 4），元素見 makeTab
+  activeTabKey: null,    // 目前頁籤的 key（rootId + 換行 + 相對路徑）
 };
 
 const $ = (id) => document.getElementById(id);
@@ -337,6 +345,10 @@ async function enterApp() {
   await loadRoots();
   await loadRecent();
   await loadSettings();
+  // 登入後才還原頁籤清單（登出不清清單，個人裝置下次登入接續）；
+  // 同一頁面登出再登入時頁籤還在記憶體，不重複還原。
+  if (state.tabs.length === 0) await restoreTabs();
+  else renderTabs();
 }
 
 // ---------- 檔案瀏覽 ----------
@@ -383,7 +395,7 @@ async function browse(path) {
       btn.title = entry.name;
       btn.addEventListener("click", () => {
         if (entry.isDirectory) browse(entry.relativePath);
-        else loadFile(state.rootId, entry.relativePath, { fromSidebar: true });
+        else openFile(state.rootId, entry.relativePath, { fromSidebar: true });
       });
       li.appendChild(btn);
       list.appendChild(li);
@@ -433,7 +445,7 @@ async function loadRecent() {
       btn.appendChild(dirSpan);
     }
     btn.addEventListener("click", () =>
-      loadFile(item.rootId, item.relativePath, { fromSidebar: true }));
+      openFile(item.rootId, item.relativePath, { fromSidebar: true }));
     li.appendChild(btn);
     list.appendChild(li);
   }
@@ -454,76 +466,378 @@ function updateReloadButton() {
 }
 
 // 重新載入目前檔案：外部修改後重讀最新內容。
-// 保留目前模式、捲動位置與摺疊狀態（loadFile 同檔案邏輯沿用）；
-// 編輯中有未儲存修改時 loadFile 會先跳確認，取消則不重讀。
+// 保留目前模式、捲動位置與摺疊狀態；編輯中有未儲存修改時
+// loadFile 會先跳確認（同檔案重讀不自動儲存），取消則不重讀。
 async function reloadCurrentFile() {
   if (!state.filePath || state.proposalSetId) return;
   const ok = await loadFile(state.fileRootId, state.filePath);
   if (ok) setStatus("已重新載入檔案最新內容。", "ok");
 }
 
-// options.fromSidebar：從側欄清單點選開啟。手機側欄是全屏的，
-// 開啟成功後自動收起側欄回到文件；失敗或未儲存確認取消則留在側欄。
-async function loadFile(rootId, path, options = {}) {
+// ---------- 多檔案頁籤 ----------
+// 每個頁籤快取檔案資料（內容/HTML/雜湊/編碼等）與檢視狀態
+// （模式、閱讀/原始碼捲動、摺疊、編碼確認），切換直接套用快取不重讀；
+// 外部變更要看最新內容按重新載入。後端不需改：讀檔/儲存/提案
+// 本來就以 rootId+相對路徑為單位，頁籤只是前端狀態。
+const MAX_TABS = 4;
+const TABS_KEY = "kiteDocEditor.tabs";
+
+function tabKey(rootId, path) { return `${rootId}\n${path}`; }
+function activeTab() {
+  return state.tabs.find((t) => t.key === state.activeTabKey) || null;
+}
+
+function makeTab(rootId, path, file) {
+  return {
+    key: tabKey(rootId, path),
+    rootId, path, file,
+    mode: "render",
+    docScroll: 0,
+    sourceScroll: 0,
+    foldKeys: [],
+    encodingConfirmed: file.encodingCertain,
+    encodingChoice: "utf-8",
+  };
+}
+
+// 頁籤清單存 localStorage（只存 rootId+相對路徑與目前頁籤，不存內容）。
+function persistTabs() {
+  const active = activeTab();
+  localStorage.setItem(TABS_KEY, JSON.stringify({
+    tabs: state.tabs.map((t) => ({ rootId: t.rootId, path: t.path })),
+    active: active ? { rootId: active.rootId, path: active.path } : null,
+  }));
+}
+
+function renderTabs() {
+  const bar = $("tabBar");
+  bar.innerHTML = "";
+  bar.hidden = state.tabs.length === 0;
+  for (const tab of state.tabs) {
+    const name = tab.path.split(/[\\/]/).pop();
+    const el = document.createElement("div");
+    el.className = "file-tab" + (tab.key === state.activeTabKey ? " active" : "");
+    const nameBtn = document.createElement("button");
+    nameBtn.type = "button";
+    nameBtn.className = "tab-name";
+    nameBtn.textContent = name;
+    nameBtn.title = tab.path; // 超長檔名省略號，title 顯示完整路徑
+    nameBtn.setAttribute("aria-label", `切換到 ${name}`);
+    if (tab.key === state.activeTabKey)
+      nameBtn.setAttribute("aria-current", "true");
+    nameBtn.addEventListener("click", () => switchTab(tab.key));
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "tab-close";
+    closeBtn.textContent = "×";
+    closeBtn.title = `關閉 ${name}`;
+    closeBtn.setAttribute("aria-label", `關閉 ${name}`);
+    closeBtn.addEventListener("click", () => closeTab(tab.key));
+    el.append(nameBtn, closeBtn);
+    bar.appendChild(el);
+  }
+  // 目前頁籤捲進可見範圍（手機頁籤列左右捲動時不藏起來）。
+  bar.querySelector(".file-tab.active")
+    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+// AI 提案待確認期間鎖定頁籤操作：先確認寫回或取消提案，
+// 避免提案對象與畫面檔案不一致。回傳 true 表示被鎖定（已提示）。
+function proposalLocked(action) {
+  if (!state.proposalSetId) return false;
+  setStatus(
+    `AI 提案待確認，請先確認寫回或取消提案，再${action}。`, "error");
+  return true;
+}
+
+// 把目前畫面狀態（模式/捲動/摺疊/編碼確認）存回目前頁籤。
+function captureTabState() {
+  const tab = activeTab();
+  if (!tab) return;
+  tab.mode = state.mode;
+  tab.docScroll = $("docView").scrollTop;
+  tab.sourceScroll = state.editing
+    ? $("sourceEditor").scrollTop
+    : $("sourceView").scrollTop;
+  tab.foldKeys = [...captureFoldedKeys()];
+  tab.encodingConfirmed = state.encodingConfirmed;
+  tab.encodingChoice = $("encodingSelect").value;
+}
+
+// 檔案資訊列（編碼/換行/不可寫原因）依檔案資料顯示。
+function renderFileMeta(file) {
+  const meta = $("fileMeta");
+  meta.textContent =
+    `編碼：${file.encodingName}${file.encodingCertain ? "" : "（不確定）"}` +
+    `　換行：${file.newline}`;
+  // 提示文字包成 span，手機版面太窄時由 CSS 隱藏，只留編碼/換行資訊。
+  const hint = document.createElement("span");
+  hint.className = "meta-hint";
+  hint.textContent = "　閱讀唯讀，原始碼模式可直接編輯";
+  meta.append(hint);
+  if (!file.writable) meta.append(`　⚠ ${file.writeBlockReason}`);
+  $("encodingRow").hidden = file.encodingCertain;
+}
+
+// 把某頁籤套到畫面：狀態、內容、模式、捲動、摺疊一起還原。
+function activateTab(tab) {
+  state.activeTabKey = tab.key;
+  state.fileRootId = tab.rootId;
+  state.filePath = tab.path;
+  state.content = tab.file.content;
+  state.fileHash = tab.file.hash;
+  state.writable = tab.file.writable;
+  state.writeBlockReason = tab.file.writeBlockReason;
+  state.newline = tab.file.newline;
+  state.encodingCertain = tab.file.encodingCertain;
+  state.encodingConfirmed = tab.encodingConfirmed;
+  $("encodingSelect").value = tab.encodingChoice;
+  // 頂欄只顯示檔名本體，不顯示整條路徑（長路徑會撐開工具列）；
+  // 過長時 CSS 單行省略號截斷。完整路徑在頁籤 title 看得到。
+  $("currentFile").textContent = tab.path.split(/[\\/]/).pop();
+  $("docView").innerHTML = tab.file.html;
+  setupFoldSections(new Set(tab.foldKeys));
+  renderSource();
+  state.mode = tab.mode;
+  applyModeUI(); // 含捲動還原（顯示後才設 scrollTop）
+  renderFileMeta(tab.file);
+  updateEditButton();
+  updateReloadButton();
+  renderTabs();
+  persistTabs();
+}
+
+// 關到剩 0 個頁籤：回到未開啟狀態。
+function clearCurrentFile() {
+  state.activeTabKey = null;
+  state.fileRootId = null;
+  state.filePath = null;
+  state.content = "";
+  state.fileHash = null;
+  state.writable = false;
+  state.writeBlockReason = null;
+  state.mode = "render";
+  $("currentFile").textContent = "尚未開啟檔案";
+  $("docView").innerHTML = "";
+  $("sourceView").textContent = "";
+  $("fileMeta").textContent = "";
+  $("encodingRow").hidden = true;
+  applyModeUI();
+  updateEditButton();
+  updateReloadButton();
+  renderTabs();
+  persistTabs();
+}
+
+async function fetchFile(rootId, path) {
+  return api(
+    `/api/file?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent(path)}`);
+}
+
+// 編輯未儲存時自動儲存（切換/關閉頁籤、開新檔案前）。
+// 走既有 /api/file/save 安全路徑（含備份）；成功離開編輯並更新快取，
+// 失敗回 false 停在原頁籤，內容不遺失。沒在編輯或沒改過直接回 true。
+async function autoSaveEdit(action) {
+  if (!state.editing) return true;
+  if (!isEditDirty()) { exitEditMode(); return true; }
+  const editor = $("sourceEditor");
   try {
-    // 先讀取成功才動目前畫面：檔案被外部刪除/改名時顯示錯誤，
-    // 目前文件內容、編輯中未儲存文字都保留，不清空。
-    const file = await api(
-      `/api/file?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent(path)}`);
-    // 未儲存修改切換/重新載入先確認；確認捨棄才離開編輯模式。
-    const sameTarget = state.fileRootId === rootId && state.filePath === path;
-    if (!confirmDiscardEdit(sameTarget ? "重新載入" : "切換檔案"))
-      return false;
+    const data = await api("/api/file/save", {
+      method: "POST",
+      body: JSON.stringify({
+        rootId: state.fileRootId,
+        path: state.filePath,
+        content: editor.value,
+        expectedHash: state.fileHash,
+        confirmedEncoding: state.encodingCertain
+          ? null
+          : $("encodingSelect").value,
+      }),
+    });
+    const keepScroll = editor.scrollTop;
     exitEditMode();
-    // 同一檔案重新載入（例如寫回後）保留閱讀位置；換檔案回到開頭。
-    const sameFile = state.fileRootId === rootId && state.filePath === path;
-    const keepDocScroll = sameFile ? $("docView").scrollTop : 0;
-    const keepSourceScroll = sameFile ? $("sourceView").scrollTop : 0;
-    state.fileRootId = rootId;
-    state.filePath = path;
-    state.content = file.content;
-    state.fileHash = file.hash;
-    state.writable = file.writable;
-    state.writeBlockReason = file.writeBlockReason;
-    state.newline = file.newline;
-    state.encodingCertain = file.encodingCertain;
-    // 編碼不確定時預設未確認：使用者動過確認選單後才可編輯儲存。
-    state.encodingConfirmed = file.encodingCertain;
+    $("sourceView").scrollTop = keepScroll;
+    state.content = editor.value;
+    state.fileHash = data.newHash;
+    // 重讀一次更新頁籤快取（HTML/雜湊/編碼資訊），切回來是最新內容；
+    // 重讀失敗不擋切換，快取內容已更新、HTML 下次重新載入會同步。
+    const tab = activeTab();
+    if (tab) {
+      try { tab.file = await fetchFile(tab.rootId, tab.path); }
+      catch { tab.file = { ...tab.file, content: state.content, hash: data.newHash }; }
+    }
+    setStatus(`已自動儲存，備份：${data.backupName}`, "ok");
+    return true;
+  } catch (err) {
+    setStatus(
+      `自動儲存失敗，未${action}：${err.message}`, "error");
+    return false;
+  }
+}
+
+// 切換頁籤：提案鎖定擋下；編輯未儲存先自動儲存，失敗不切。
+async function switchTab(key) {
+  if (key === state.activeTabKey) return true;
+  if (proposalLocked("切換頁籤")) return false;
+  const target = state.tabs.find((t) => t.key === key);
+  if (!target) return false;
+  if (!await autoSaveEdit("切換頁籤")) return false;
+  captureTabState();
+  clearProposals();
+  activateTab(target);
+  setStatus("");
+  return true;
+}
+
+// 關閉頁籤：關目前頁籤受提案鎖定與自動儲存規則約束，
+// 關其他頁籤直接關。關目前的切到相鄰頁籤（右邊優先，沒有就左邊）。
+async function closeTab(key) {
+  const index = state.tabs.findIndex((t) => t.key === key);
+  if (index < 0) return false;
+  if (key !== state.activeTabKey) {
+    state.tabs.splice(index, 1);
+    renderTabs();
+    persistTabs();
+    return true;
+  }
+  if (proposalLocked("關閉目前頁籤")) return false;
+  if (!await autoSaveEdit("關閉頁籤")) return false;
+  captureTabState();
+  state.tabs.splice(index, 1);
+  clearProposals();
+  const next = state.tabs[index] || state.tabs[index - 1];
+  if (next) activateTab(next);
+  else clearCurrentFile();
+  setStatus("");
+  return true;
+}
+
+// 開啟檔案（檔案瀏覽/最近開啟）：已開啟就切到該頁籤不重複開；
+// 上限 4 個，開第 5 個提示先關掉一個，不自動擠掉。
+// options.fromSidebar：手機從側欄選檔成功後自動收起全屏側欄。
+async function openFile(rootId, path, options = {}) {
+  const key = tabKey(rootId, path);
+  const existing = state.tabs.find((t) => t.key === key);
+  let ok = false;
+  if (existing) {
+    ok = key === state.activeTabKey ? true : await switchTab(key);
+  } else {
+    if (proposalLocked("開啟新檔案")) return false;
+    if (state.tabs.length >= MAX_TABS) {
+      setStatus(
+        `頁籤已達上限 ${MAX_TABS} 個，請先關閉一個頁籤再開啟新檔案。`,
+        "error");
+      return false;
+    }
+    try {
+      // 先讀取成功才動目前畫面：檔案不存在時顯示錯誤，
+      // 目前文件與編輯中未儲存文字都保留，不先自動儲存。
+      const file = await fetchFile(rootId, path);
+      if (!await autoSaveEdit("開啟新檔案")) return false;
+      captureTabState();
+      const tab = makeTab(rootId, path, file);
+      state.tabs.push(tab);
+      clearProposals();
+      activateTab(tab);
+      setStatus("");
+      loadRecent().catch(() => {});
+      ok = true;
+    } catch (err) {
+      setStatus(err.message, "error");
+      return false;
+    }
+  }
+  if (ok && options.fromSidebar &&
+      window.matchMedia("(max-width: 800px)").matches) {
+    applySidebarHidden(true);
+    localStorage.setItem("kiteDocEditor.sidebarHidden", "1");
+  }
+  return ok;
+}
+
+// 重開/重新整理還原頁籤清單：逐一重新讀取最新內容，
+// 被刪/讀不到的跳過並提示；還原當時記住的目前頁籤。
+async function restoreTabs() {
+  let stored = null;
+  try { stored = JSON.parse(localStorage.getItem(TABS_KEY)); }
+  catch { /* 存壞了就當沒有 */ }
+  if (!stored || !Array.isArray(stored.tabs) || stored.tabs.length === 0)
+    return;
+  const skipped = [];
+  const seen = new Set();
+  for (const item of stored.tabs.slice(0, MAX_TABS)) {
+    if (!item || typeof item.path !== "string") continue;
+    const key = tabKey(item.rootId, item.path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      const file = await fetchFile(item.rootId, item.path);
+      state.tabs.push(makeTab(item.rootId, item.path, file));
+    } catch {
+      skipped.push(item.path.split(/[\\/]/).pop());
+    }
+  }
+  if (state.tabs.length === 0) {
+    persistTabs(); // 全部讀不到就清掉清單，下次不再試
+    if (skipped.length > 0)
+      setStatus(`上次的頁籤檔案已不存在，略過：${skipped.join("、")}`, "error");
+    return;
+  }
+  const wanted = stored.active
+    ? tabKey(stored.active.rootId, stored.active.path) : null;
+  const target =
+    state.tabs.find((t) => t.key === wanted) || state.tabs[0];
+  activateTab(target);
+  if (skipped.length > 0)
+    setStatus(
+      `已還原 ${state.tabs.length} 個頁籤；讀不到已略過：${skipped.join("、")}`,
+      "error");
+}
+
+// 重新載入目前頁籤檔案（重新載入鈕/寫回後/手動儲存後共用）：
+// 重讀最新內容，保留模式、捲動與摺疊；編輯未儲存先跳確認
+// （同檔案重讀不自動儲存，避免把半成品寫回去）；
+// 讀取失敗保留目前畫面不清空。
+async function loadFile(rootId, path) {
+  try {
+    const file = await fetchFile(rootId, path);
+    if (!confirmDiscardEdit("重新載入")) return false;
+    exitEditMode();
+    const tab = activeTab();
+    const keepDocScroll = $("docView").scrollTop;
+    const keepSourceScroll = $("sourceView").scrollTop;
+    const restoreFoldKeys = captureFoldedKeys();
+    if (tab && tab.key === tabKey(rootId, path)) {
+      tab.file = file;
+      tab.docScroll = keepDocScroll;
+      tab.sourceScroll = keepSourceScroll;
+      tab.foldKeys = [...restoreFoldKeys];
+      tab.encodingConfirmed = file.encodingCertain;
+      activateTab(tab);
+    } else {
+      // 理論上不會走到（loadFile 只重讀目前頁籤）；保險起見直接套用。
+      state.fileRootId = rootId;
+      state.filePath = path;
+      state.content = file.content;
+      state.fileHash = file.hash;
+      state.writable = file.writable;
+      state.writeBlockReason = file.writeBlockReason;
+      state.newline = file.newline;
+      state.encodingCertain = file.encodingCertain;
+      state.encodingConfirmed = file.encodingCertain;
+      $("currentFile").textContent = path.split(/[\\/]/).pop();
+      $("docView").innerHTML = file.html;
+      setupFoldSections(restoreFoldKeys);
+      renderSource();
+      $("docView").scrollTop = keepDocScroll;
+      $("sourceView").scrollTop = keepSourceScroll;
+      renderFileMeta(file);
+      updateEditButton();
+      updateReloadButton();
+    }
     clearProposals();
-    // 頂欄只顯示檔名本體，不顯示整條路徑（長路徑會撐開工具列）；
-    // 過長時 CSS 單行省略號截斷。完整路徑在側欄瀏覽位置看得到。
-    $("currentFile").textContent = path.split(/[\\/]/).pop();
-    // 摺疊狀態不跨檔案記住；同檔案重新載入（寫回/儲存後）還原摺疊。
-    // 切換閱讀/原始碼不重建 docView，摺疊自然保留。
-    const restoreFoldKeys = sameFile ? captureFoldedKeys() : new Set();
-    $("docView").innerHTML = file.html;
-    setupFoldSections(restoreFoldKeys);
-    renderSource();
-    $("docView").scrollTop = keepDocScroll;
-    $("sourceView").scrollTop = keepSourceScroll;
-    // 提示文字包成 span，手機版面太窄時由 CSS 隱藏，只留編碼/換行資訊。
-    const meta = $("fileMeta");
-    meta.textContent =
-      `編碼：${file.encodingName}${file.encodingCertain ? "" : "（不確定）"}` +
-      `　換行：${file.newline}`;
-    const hint = document.createElement("span");
-    hint.className = "meta-hint";
-    hint.textContent = "　閱讀唯讀，原始碼模式可直接編輯";
-    meta.append(hint);
-    if (!file.writable) meta.append(`　⚠ ${file.writeBlockReason}`);
-    $("encodingRow").hidden = file.encodingCertain;
-    updateEditButton();
-    updateReloadButton();
     setStatus("");
     loadRecent().catch(() => {});
-    // 手機從側欄選檔成功：自動收起全屏側欄，回到文件區。
-    // 桌機側欄與文件並排，不自動收起。狀態同步記 localStorage，
-    // 與手動按檔案欄按鈕一致。
-    if (options.fromSidebar &&
-        window.matchMedia("(max-width: 800px)").matches) {
-      applySidebarHidden(true);
-      localStorage.setItem("kiteDocEditor.sidebarHidden", "1");
-    }
     return true;
   } catch (err) {
     setStatus(err.message, "error");
@@ -1206,19 +1520,36 @@ function updateModeButton() {
 }
 updateModeButton(); // 初始外觀與 state.mode 同步
 $("reloadBtn").addEventListener("click", reloadCurrentFile);
+// 依 state.mode 同步畫面（頁籤切換還原模式時直接套用，不跳確認）。
+function applyModeUI() {
+  $("docView").hidden = state.mode !== "render";
+  $("sourceView").hidden = state.mode !== "source" || state.editing;
+  $("sourceEditor").hidden = !state.editing;
+  updateModeButton(); // 合併按鈕改顯示目前模式（active 底色常駐）
+  applyWrapState(); // 勾選框改顯示這個模式記住的換行狀態
+  updateFoldButtons(); // 全部摺疊/展開只在閱讀模式顯示
+  const tab = activeTab();
+  if (tab) {
+    if (state.mode === "render") $("docView").scrollTop = tab.docScroll;
+    else if (!state.editing) $("sourceView").scrollTop = tab.sourceScroll;
+  }
+}
+
 function setMode(mode) {
   // 編輯中切換模式：有未儲存修改先確認捨棄；沒改過就直接離開編輯。
   if (state.editing && mode !== "source") {
     if (!confirmDiscardEdit("切換模式")) return;
     exitEditMode();
   }
+  const tab = activeTab();
+  if (tab) {
+    tab.docScroll = $("docView").scrollTop;
+    tab.sourceScroll = state.editing
+      ? $("sourceEditor").scrollTop : $("sourceView").scrollTop;
+    tab.mode = mode; // 模式是頁籤自己的狀態，切回來還原
+  }
   state.mode = mode;
-  $("docView").hidden = mode !== "render";
-  $("sourceView").hidden = mode !== "source" || state.editing;
-  $("sourceEditor").hidden = !state.editing;
-  updateModeButton(); // 合併按鈕改顯示目前模式（active 底色常駐）
-  applyWrapState(); // 勾選框改顯示這個模式記住的換行狀態
-  updateFoldButtons(); // 全部摺疊/展開只在閱讀模式顯示
+  applyModeUI();
   updateEditButton();
 }
 
@@ -1345,6 +1676,11 @@ $("sourceEditor").addEventListener("keydown", (event) => {
 // 編碼不確定時，使用者動過確認選單才算確認，之後才可編輯儲存。
 $("encodingSelect").addEventListener("change", () => {
   state.encodingConfirmed = true;
+  const tab = activeTab();
+  if (tab) {
+    tab.encodingConfirmed = true;
+    tab.encodingChoice = $("encodingSelect").value;
+  }
   updateEditButton();
 });
 // 關閉/重新整理頁面時，未儲存修改也提醒。

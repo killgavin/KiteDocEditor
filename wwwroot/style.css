@@ -63,6 +63,55 @@ header h1 { font-size: 1.25rem; margin: 16px 0 8px; }
   text-overflow: ellipsis;
 }
 
+/* 多檔案頁籤列：頂欄下方一列，可左右捲動不撐開版面（手機亦然）。
+   檔名 0.85rem 小字＋寬度上限省略號；關閉鈕維持好按大小不縮小；
+   目前頁籤底色＋粗體＋下緣藍線，一眼看出在哪個檔案。 */
+.tab-bar {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.file-tab {
+  flex: none;
+  display: flex;
+  align-items: center;
+  max-width: 240px;
+  background: #eaeef2;
+  border: 1px solid #d0d7de;
+  border-bottom: 3px solid transparent;
+  border-radius: 8px 8px 0 0;
+}
+.file-tab.active {
+  background: #ddf4ff;
+  border-bottom-color: #0969da;
+  font-weight: bold;
+}
+.file-tab .tab-name {
+  border: none;
+  background: none;
+  padding: 6px 2px 6px 10px;
+  font-size: 0.85rem;
+  max-width: 190px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-tab .tab-close {
+  border: none;
+  background: none;
+  width: 32px;
+  min-height: 36px;
+  padding: 0;
+  font-size: 1rem;
+  line-height: 1;
+  color: #57606a;
+  flex: none;
+}
+.file-tab .tab-close:hover { color: #cf222e; }
+
 button {
   font: inherit;
   padding: 6px 12px;
@@ -500,6 +549,12 @@ main {
     font-size: 12.5px;
     line-height: 1.35;
   }
+
+  /* 頁籤列手機：左右捲動看全部，檔名上限縮短，關閉鈕觸控不縮小。 */
+  .tab-bar { margin-top: 6px; }
+  .file-tab { max-width: 190px; }
+  .file-tab .tab-name { max-width: 140px; padding: 8px 2px 8px 10px; }
+  .file-tab .tab-close { width: 36px; min-height: 40px; }
 
   /* 編碼/換行資訊一行小字；提示文字手機隱藏，太長省略。 */
   #fileMeta {
