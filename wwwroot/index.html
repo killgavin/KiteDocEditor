@@ -8,10 +8,13 @@
   左側欄整體可隱藏/開啟（狀態記在 localStorage），區塊不做獨立收合。
   手機寬度時側欄預設收起；開啟時全屏佔滿、文件區與指令列隱藏，
   選檔案成功後自動收起（桌機維持並排）。
-  多檔案頁籤：頂欄下方頁籤列，最多 4 個、一次編輯一個；
+  多檔案頁籤：綁在右側文件區頂部，最多 4 個、一次編輯一個；
   切換保留各頁籤模式/捲動/摺疊，編輯未儲存切換時自動儲存，
   AI 提案待確認期間鎖定切換/開新檔/關目前頁籤；
   頁籤清單記 localStorage，重開還原並重新讀取最新內容。
+  檔案資訊（編碼/換行）平常不顯示、不佔文件高度；
+  有問題（編碼不確定/混合換行等不可寫）才在文件區上方出現
+  緊湊警告列，問題解決後消失（2026-12-26 Gavin）。
 -->
 <html lang="zh-Hant">
 <head>
@@ -70,15 +73,6 @@
         <span id="editDirty" class="meta" hidden>（未儲存）</span>
         <button id="logoutBtn" type="button" aria-label="登出"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg><span class="btn-text">登出</span></button>
       </div>
-      <p id="fileMeta" class="meta"></p>
-      <p id="encodingRow" class="meta" hidden>
-        編碼不確定，請確認此檔案編碼：
-        <select id="encodingSelect">
-          <option value="utf-8">UTF-8</option>
-          <option value="big5">Big5</option>
-        </select>
-        （確認後才能下指令寫入）
-      </p>
     </header>
 
     <div class="layout">
@@ -146,6 +140,20 @@
              內容由 app.js 依頁籤狀態產生，沒有頁籤時隱藏；
              手機側欄全屏時 main 整區隱藏，頁籤列跟著隱藏。 -->
         <nav id="tabBar" class="tab-bar" aria-label="開啟的檔案頁籤" hidden></nav>
+        <!-- 檔案警告列：編碼/換行正常時完全隱藏，文件區不被壓縮；
+             編碼不確定（附確認選單）或混合換行等不可寫原因出現時
+             才顯示在文件區上方，問題解決後消失。內容由 app.js 填。 -->
+        <div id="fileWarning" class="file-warning" role="alert" hidden>
+          <span id="fileWarningText"></span>
+          <span id="encodingRow" hidden>
+            請確認此檔案編碼：
+            <select id="encodingSelect" aria-label="確認檔案編碼">
+              <option value="utf-8">UTF-8</option>
+              <option value="big5">Big5</option>
+            </select>
+            （確認後才能下指令寫入）
+          </span>
+        </div>
         <section id="docView" class="doc"></section>
         <pre id="sourceView" class="doc source" hidden></pre>
         <!-- 直接編輯區：全文字 textarea，等寬字體，佔滿文件區自己捲動。

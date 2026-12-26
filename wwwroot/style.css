@@ -83,6 +83,26 @@ main:has(> .tab-bar:not([hidden])) .doc {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
+
+/* 檔案警告列：平常隱藏不佔高（編碼/換行正常不顯示）；
+   有問題才出現在文件區上方，小字淡黃底，只講問題本身。
+   main 是直向 flex，不可被文件區壓扁。 */
+.file-warning {
+  flex: none;
+  margin-top: 12px;
+  padding: 5px 10px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: #7a5b00;
+  background: #fff8c5;
+  border: 1px solid #d4a72c;
+  border-radius: 6px;
+}
+.file-warning select { font: inherit; }
+/* 警告列在頁籤與文件之間時，文件貼齊警告列下方；
+   有頁籤時警告列貼齊頁籤列（同屬文件工作區）。 */
+main:has(> .tab-bar:not([hidden])) .file-warning { margin-top: 0; }
+main:has(> .file-warning:not([hidden])) .doc { margin-top: 0; }
 .file-tab {
   flex: none;
   display: flex;
@@ -568,16 +588,10 @@ main {
   .file-tab .tab-name { max-width: 140px; padding: 8px 2px 8px 10px; }
   .file-tab .tab-close { width: 36px; min-height: 40px; }
 
-  /* 編碼/換行資訊一行小字；提示文字手機隱藏，太長省略。 */
-  #fileMeta {
-    font-size: 12px;
-    margin: 4px 0 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .meta-hint { display: none; }
-  #encodingRow { font-size: 12.5px; margin: 4px 0 0; }
+  /* 檔案警告列手機：小字、可折行不溢出，確認選單維持好按。 */
+  .file-warning { margin-top: 8px; font-size: 12.5px; padding: 5px 8px; }
+  main:has(> .tab-bar:not([hidden])) .file-warning { margin-top: 0; }
+  .file-warning select { min-height: 32px; }
 
   /* 手機側欄開啟＝全屏：佔滿頂欄以下全部高度與寬度，文件區與
      底部指令輸入列隱藏，操作空間最大（Gavin 2026-12-24）。

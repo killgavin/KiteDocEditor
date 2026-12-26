@@ -29,6 +29,9 @@
 // AI 提案待確認期間鎖定切換/開新檔/關目前頁籤。
 // 頁籤清單（rootId+相對路徑）記 localStorage，重開還原並重讀，
 // 讀不到的跳過提示；不還原未儲存編輯與提案。
+// 檔案資訊（編碼/換行）平常不顯示、不壓縮文件高度；
+// 有問題（編碼不確定/混合換行等不可寫）才在文件區上方出
+// 緊湊警告列，狀態列同步顯示一次，問題解決後消失。
 // ============================================================
 
 "use strict";
@@ -45,6 +48,7 @@ const state = {
   newline: "LF",
   encodingCertain: true,
   encodingConfirmed: true, // 編碼不確定時，使用者動過確認選單才算確認
+  fileWarning: "",       // 目前檔案警告文字（空字串＝無問題，警告列隱藏）
   mode: "render",        // "render" 閱讀 / "source" 原始碼
   wrap: { render: true, source: true }, // 自動換行，兩模式各自記住
   editing: false,        // 原始碼直接編輯中
@@ -471,7 +475,9 @@ function updateReloadButton() {
 async function reloadCurrentFile() {
   if (!state.filePath || state.proposalSetId) return;
   const ok = await loadFile(state.fileRootId, state.filePath);
-  if (ok) setStatus("已重新載入檔案最新內容。", "ok");
+  // 重讀後有檔案警告時，狀態列留給警告提示，不被成功訊息蓋掉。
+  if (ok && !state.fileWarning)
+    setStatus("已重新載入檔案最新內容。", "ok");
 }
 
 // ---------- 多檔案頁籤 ----------
@@ -564,19 +570,30 @@ function captureTabState() {
   tab.encodingChoice = $("encodingSelect").value;
 }
 
-// 檔案資訊列（編碼/換行/不可寫原因）依檔案資料顯示。
-function renderFileMeta(file) {
-  const meta = $("fileMeta");
-  meta.textContent =
-    `編碼：${file.encodingName}${file.encodingCertain ? "" : "（不確定）"}` +
-    `　換行：${file.newline}`;
-  // 提示文字包成 span，手機版面太窄時由 CSS 隱藏，只留編碼/換行資訊。
-  const hint = document.createElement("span");
-  hint.className = "meta-hint";
-  hint.textContent = "　閱讀唯讀，原始碼模式可直接編輯";
-  meta.append(hint);
-  if (!file.writable) meta.append(`　⚠ ${file.writeBlockReason}`);
-  $("encodingRow").hidden = file.encodingCertain;
+// 檔案警告列：編碼/換行正常時完全隱藏，不佔文件高度；
+// 有問題才在文件區上方出現緊湊警告，只講問題本身，
+// 狀態列同步顯示一次（彈出感），警告列常駐到問題解決。
+// 編碼不確定附確認選單，確認後（state.encodingConfirmed）消失；
+// 混合換行等不可寫原因顯示到換檔案/重新載入解決為止。
+function renderFileWarning(file) {
+  const encodingProblem = !file.encodingCertain && !state.encodingConfirmed;
+  const parts = [];
+  if (encodingProblem)
+    parts.push("編碼不確定（UTF-8 與 Big5 皆可解讀）");
+  if (file.newline === "mixed")
+    parts.push("混合換行（CRLF 與 LF 混雜），無法寫入，請先統一換行");
+  else if (!file.writable && file.encodingCertain)
+    parts.push(file.writeBlockReason || "此檔案不可寫入");
+  // 編碼已確認時後端 writable 仍為 false（原因就是編碼未確認），
+  // 那不是問題，不顯示警告。
+  $("encodingRow").hidden = !encodingProblem;
+  $("fileWarning").hidden = parts.length === 0;
+  $("fileWarningText").textContent = parts.length === 0 ? "" :
+    `⚠ ${parts.join("；")}${encodingProblem ? "，" : "。"}`;
+  state.fileWarning = parts.length === 0 ? "" :
+    parts.join("；") +
+    (encodingProblem ? "，請在文件區上方確認編碼後才能寫入。" : "。");
+  if (state.fileWarning) setStatus(state.fileWarning, "error");
 }
 
 // 把某頁籤套到畫面：狀態、內容、模式、捲動、摺疊一起還原。
@@ -600,7 +617,7 @@ function activateTab(tab) {
   renderSource();
   state.mode = tab.mode;
   applyModeUI(); // 含捲動還原（顯示後才設 scrollTop）
-  renderFileMeta(tab.file);
+  renderFileWarning(tab.file);
   updateEditButton();
   updateReloadButton();
   renderTabs();
@@ -620,7 +637,9 @@ function clearCurrentFile() {
   $("currentFile").textContent = "尚未開啟檔案";
   $("docView").innerHTML = "";
   $("sourceView").textContent = "";
-  $("fileMeta").textContent = "";
+  state.fileWarning = "";
+  $("fileWarning").hidden = true;
+  $("fileWarningText").textContent = "";
   $("encodingRow").hidden = true;
   applyModeUI();
   updateEditButton();
@@ -685,7 +704,7 @@ async function switchTab(key) {
   captureTabState();
   clearProposals();
   activateTab(target);
-  setStatus("");
+  if (!state.fileWarning) setStatus(""); // 有警告時保留狀態列提示
   return true;
 }
 
@@ -708,7 +727,7 @@ async function closeTab(key) {
   const next = state.tabs[index] || state.tabs[index - 1];
   if (next) activateTab(next);
   else clearCurrentFile();
-  setStatus("");
+  if (!state.fileWarning) setStatus("");
   return true;
 }
 
@@ -739,7 +758,7 @@ async function openFile(rootId, path, options = {}) {
       state.tabs.push(tab);
       clearProposals();
       activateTab(tab);
-      setStatus("");
+      if (!state.fileWarning) setStatus("");
       loadRecent().catch(() => {});
       ok = true;
     } catch (err) {
@@ -790,7 +809,8 @@ async function restoreTabs() {
   activateTab(target);
   if (skipped.length > 0)
     setStatus(
-      `已還原 ${state.tabs.length} 個頁籤；讀不到已略過：${skipped.join("、")}`,
+      `已還原 ${state.tabs.length} 個頁籤；讀不到已略過：${skipped.join("、")}` +
+      (state.fileWarning ? ` ${state.fileWarning}` : ""),
       "error");
 }
 
@@ -831,12 +851,12 @@ async function loadFile(rootId, path) {
       renderSource();
       $("docView").scrollTop = keepDocScroll;
       $("sourceView").scrollTop = keepSourceScroll;
-      renderFileMeta(file);
+      renderFileWarning(file);
       updateEditButton();
       updateReloadButton();
     }
     clearProposals();
-    setStatus("");
+    if (!state.fileWarning) setStatus("");
     loadRecent().catch(() => {});
     return true;
   } catch (err) {
@@ -1674,13 +1694,18 @@ $("sourceEditor").addEventListener("keydown", (event) => {
   updateEditButton();
 });
 // 編碼不確定時，使用者動過確認選單才算確認，之後才可編輯儲存。
+// 確認後警告列消失（若同時有混合換行等其他問題，只剩那部分）。
 $("encodingSelect").addEventListener("change", () => {
   state.encodingConfirmed = true;
   const tab = activeTab();
   if (tab) {
     tab.encodingConfirmed = true;
     tab.encodingChoice = $("encodingSelect").value;
+    renderFileWarning(tab.file);
   }
+  if (!state.fileWarning)
+    setStatus(
+      `編碼已確認為 ${$("encodingSelect").value}，可以下指令寫入。`, "ok");
   updateEditButton();
 });
 // 關閉/重新整理頁面時，未儲存修改也提醒。
