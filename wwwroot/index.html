@@ -70,10 +70,6 @@
         <span id="editDirty" class="meta" hidden>（未儲存）</span>
         <button id="logoutBtn" type="button" aria-label="登出"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg><span class="btn-text">登出</span></button>
       </div>
-      <!-- 多檔案頁籤列：檔名小字＋關閉鈕，目前頁籤底色＋粗體；
-           超長檔名省略號、title 顯示完整路徑，手機可左右捲動。
-           內容由 app.js 依頁籤狀態產生，沒有頁籤時隱藏。 -->
-      <nav id="tabBar" class="tab-bar" aria-label="開啟的檔案頁籤" hidden></nav>
       <p id="fileMeta" class="meta"></p>
       <p id="encodingRow" class="meta" hidden>
         編碼不確定，請確認此檔案編碼：
@@ -144,6 +140,12 @@
       </aside>
 
       <main>
+        <!-- 多檔案頁籤列綁在右側文件區頂部（2026-12-26 Gavin）：
+             左側欄純粹選單，右邊切換/編輯/顯示檔案內容都在這一區。
+             檔名小字＋關閉鈕，超長省略號、title 完整路徑，可左右捲動。
+             內容由 app.js 依頁籤狀態產生，沒有頁籤時隱藏；
+             手機側欄全屏時 main 整區隱藏，頁籤列跟著隱藏。 -->
+        <nav id="tabBar" class="tab-bar" aria-label="開啟的檔案頁籤" hidden></nav>
         <section id="docView" class="doc"></section>
         <pre id="sourceView" class="doc source" hidden></pre>
         <!-- 直接編輯區：全文字 textarea，等寬字體，佔滿文件區自己捲動。

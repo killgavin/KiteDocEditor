@@ -63,16 +63,25 @@ header h1 { font-size: 1.25rem; margin: 16px 0 8px; }
   text-overflow: ellipsis;
 }
 
-/* 多檔案頁籤列：頂欄下方一列，可左右捲動不撐開版面（手機亦然）。
+/* 多檔案頁籤列：綁在右側文件區頂部（main 內、文件正上方），
+   左側欄純粹選單。可左右捲動不撐開版面（手機亦然）。
    檔名 0.85rem 小字＋寬度上限省略號；關閉鈕維持好按大小不縮小；
-   目前頁籤底色＋粗體＋下緣藍線，一眼看出在哪個檔案。 */
+   目前頁籤白底與文件區銜接＋粗體＋下緣藍線，看起來同一區。 */
 .tab-bar {
+  /* main 是直向 flex，不可被文件區壓扁高度。 */
+  flex: none;
   display: flex;
   gap: 4px;
-  margin-top: 8px;
+  margin-top: 12px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
+}
+/* 有頁籤時文件區貼齊頁籤列下方，上緣圓角收掉，視覺綁成一區。 */
+main:has(> .tab-bar:not([hidden])) .doc {
+  margin-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 .file-tab {
   flex: none;
@@ -85,7 +94,8 @@ header h1 { font-size: 1.25rem; margin: 16px 0 8px; }
   border-radius: 8px 8px 0 0;
 }
 .file-tab.active {
-  background: #ddf4ff;
+  /* 白底與下方文件區同色銜接，藍線標示目前頁籤。 */
+  background: #fff;
   border-bottom-color: #0969da;
   font-weight: bold;
 }
@@ -550,8 +560,10 @@ main {
     line-height: 1.35;
   }
 
-  /* 頁籤列手機：左右捲動看全部，檔名上限縮短，關閉鈕觸控不縮小。 */
-  .tab-bar { margin-top: 6px; }
+  /* 頁籤列手機：文件區頂部左右捲動看全部，檔名上限縮短，關閉鈕觸控不縮小。
+     側欄全屏時 main 整區隱藏，頁籤列跟著隱藏。 */
+  .tab-bar { margin-top: 8px; }
+  main:has(> .tab-bar:not([hidden])) .doc { margin-top: 0; }
   .file-tab { max-width: 190px; }
   .file-tab .tab-name { max-width: 140px; padding: 8px 2px 8px 10px; }
   .file-tab .tab-close { width: 36px; min-height: 40px; }
